@@ -36,6 +36,18 @@ Auslastung ist der Anteil der gemeldeten, ladenden EVSEs (`CHARGING`) unter den 
 
 Das Laden-Dashboard zählt einen freien Ladepunkt nur, wenn der Feed ihn als verfügbar meldet. Es berücksichtigt die Leistung der freien Punkte, den gewählten Anbieter und die Belegungsgrenze. Stichproben ab einem Alter von mehr als neun Stunden werden für die zwei freien Stationen ausgeblendet. Die Leistungsgrenzen ≤ 50 kW und ≤ 150 kW sind kumulativ. Aus der Gesamtleistung einer Ladeeinrichtung mit mehreren Ladepunkten wird keine einzelne Ladepunktleistung abgeleitet.
 
+### EnBW-Pilot für 61350 Bad Homburg
+
+Für den EnBW-Datenbezug werden ein kostenloses Mobilithek-Nutzerkonto, die Zuordnung zu einer Organisation und die beiden Abonnements [Stammdaten](https://mobilithek.info/offers/907574882292453376) und [Belegungsstatus](https://mobilithek.info/offers/907575401287241728) benötigt. Für den automatischen Bezug im **PULL**-Modus braucht die Organisation ein Maschinenkonto mit Client-Zertifikat. Ein von der Mobilithek ausgestelltes Zertifikat ist kostenlos. Die EnBW-Angebote sind als AFIR-Daten unter CC BY 4.0 ausgewiesen. Unter **Meine Abonnements → API-Spezifikation herunterladen** stehen die konkreten Abrufdetails. Zugangsdaten und private Schlüssel gehören nicht in das Repository. [Mobilithek-FAQ](https://mobilithek.info/help/faq)
+
+Nach Aktivierung der Abonnements lassen sich über **Dateien oder Inhalte** bezogene DATEX-II-JSON-Dateien lokal mit dem Ladesäulenregister abgleichen. `<archiv>` bezeichnet eine lokale Kopie des Branches `data-history`, einschließlich `ev-register.json.gz`.
+
+```sh
+python3 enbw_pilot.py --archive <archiv> --static enbw-statisch.json --status enbw-status.json
+```
+
+Der Pilot akzeptiert nur eindeutig zugeordnete EnBW-EVSE-IDs im Gebiet Bad Homburg. EnBW liefert im dynamischen Feed Änderungen. Nicht enthaltene Ladepunkte gelten je Publikation als unbekannt. Für eine laufende Auswertung des vollständigen Status sind ein initialer Vollstand und eine lückenlose Verarbeitung der Änderungen nötig. Der manuelle Pilot speichert nur normalisierte Statusangaben in `ev-enbw/bad-homburg/`, damit der nächste Pages-Build sie darstellen kann. Auswertungen zum günstigsten Ladezeitfenster benötigen mindestens zwei Zeitfenster mit je sieben Messtagen. Testpublikationen werden abgelehnt. Der automatische Abruf wird erst mit der abonnierten API-Spezifikation und verifizierten Testlieferungen eingerichtet.
+
 ## Lokal starten
 
 Python 3.10 oder höher genügt. Die dynamische lokale Preisübersicht unterstützt eine freie Ortssuche und speichert Stichproben sowie Abrufzeitpunkte in SQLite. Sie verwendet pro Suchmittelpunkt eine für alle Radien gemeinsame Zwölf-Stunden-Zwischenspeicherung. Ohne Schlüssel zeigt sie Beispieldaten. Der lokale Server und GitHub Actions haben getrennte Abrufzustände. Betreibe den Preisabruf mit demselben Schlüssel nur an einer Stelle, damit die Limits eingehalten werden.

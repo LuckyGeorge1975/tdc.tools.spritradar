@@ -385,7 +385,7 @@ def fuel_site(region, entries, now):
     return result
 
 
-def ev_site(entries, register, now):
+def measured_ev(entries, now, source, minimum_days):
     newest = entries[-1] if entries else {"observed": None, "rows":[]}
     histories = {}
     for snapshot in entries:
@@ -398,22 +398,31 @@ def ev_site(entries, register, now):
                 slot = when.hour // 3 * 3
                 days = histories.setdefault(row["id"], {}).setdefault(slot, {})
                 days.setdefault(when.date(), []).append(row["occupied"] / known)
-    stations, covered = [], set()
+    stations = []
     for row in newest["rows"]:
         options = [dict(hour=slot, days=len(days),
                         utilization=round(statistics.mean(statistics.mean(x) for x in days.values()), 3))
-                   for slot, days in histories.get(row["id"], {}).items() if len(days) >= 3]
+                   for slot, days in histories.get(row["id"], {}).items() if len(days) >= minimum_days]
         options.sort(key=lambda slot: (slot["utilization"], -slot["days"], slot["hour"]))
-        covered.update(row["evseIds"])
-        stations.append(dict(row, source="ocpi", sampled=newest["observed"],
+        stations.append(dict(row, source=source, sampled=row.get("sampled", newest["observed"]),
                              best=options[0] if len(options) >= 2 else None,
                              slots=sorted(options, key=lambda slot: slot["hour"])))
+    return stations
+
+
+def ev_site(entries, register, now, enbw_entries=()):
+    stations = measured_ev(entries, now, "ocpi", 3)
+    covered = {ident for station in stations for ident in station["evseIds"]}
+    pilot = [row for row in measured_ev(enbw_entries, now, "enbw", 7)
+             if not covered.intersection(row["evseIds"])]
+    stations.extend(pilot)
+    pilot_ids = {row["id"] for row in pilot}
     for row in register:
-        if len(row["evseIds"]) == row["total"] and set(row["evseIds"]).issubset(covered):
+        if row["id"] in pilot_ids or (len(row["evseIds"]) == row["total"] and set(row["evseIds"]).issubset(covered)):
             continue
         stations.append(dict(row, source="register"))
-    return [dict((key, value) for key, value in station.items() if key != "evseIds") for station in
-            sorted(stations, key=lambda row: (row["source"] != "ocpi", row["distance"]))]
+    return [dict((key, value) for key, value in station.items() if key not in {"evseIds", "observedEvseIds"})
+            for station in sorted(stations, key=lambda row: (row["source"] == "register", row["distance"]))]
 
 
 def build(root, destination, regions):
@@ -433,8 +442,10 @@ def build(root, destination, regions):
         archive = readings(root, "fuel", ident, now)
         samples = readings(root, "ev", ident, now)
         sites = register["regions"].get(ident, [])
-        dump(destination / "data" / "ev" / f"{ident}.json", dict(stations=ev_site(samples, sites, now),
-             hasFeed=bool(samples and samples[-1]["rows"]), registerUpdated=register.get("observed")))
+        enbw = readings(root, "ev-enbw", ident, now) if ident == "bad-homburg" else []
+        charging = ev_site(samples, sites, now, enbw)
+        dump(destination / "data" / "ev" / f"{ident}.json", dict(stations=charging,
+             hasFeed=any(row["source"] != "register" for row in charging), registerUpdated=register.get("observed")))
         for radius, fuels in fuel_site(region, archive, now).items():
             dump(destination / "data" / ident / f"{radius}.json", fuels)
 

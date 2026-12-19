@@ -699,6 +699,13 @@ function slotLabel(slot) {
 }
 
 function evOccupancy(station) {
+  if (station.source === "enbw") {
+    const unknown = station.total - station.free - station.occupied - station.reserved - station.unavailable;
+    return [`${station.free} frei`, `${station.occupied} belegt`,
+      station.reserved && `${station.reserved} reserviert`,
+      station.unavailable && `${station.unavailable} nicht verfügbar`,
+      unknown && `${unknown} unbekannt`].filter(Boolean).join(" · ");
+  }
   return station.free + station.occupied
     ? `${station.free} frei · ${station.occupied} laden · ${station.total - station.free - station.occupied} sonstige`
     : "Kein auswertbarer Belegungsstatus in der Stichprobe";
@@ -785,8 +792,8 @@ function renderEv() {
     : `Standortdaten: ${source}. In diesem Gebiet sind noch keine Belegungsdaten verknüpft.`;
   $("charging-status").innerHTML = description;
   const measured = $("ev-only-measured").checked;
-  const stations = nearby.filter((station) => !measured || station.source === "ocpi");
-  if (state.gps) stations.sort((a, b) => (a.source !== "ocpi") - (b.source !== "ocpi") || a.distance - b.distance);
+  const stations = nearby.filter((station) => !measured || station.source !== "register");
+  if (state.gps) stations.sort((a, b) => (a.source === "register") - (b.source === "register") || a.distance - b.distance);
   if (!stations.length) {
     $("charging-list").innerHTML = `<p class="ev-status">${measured ? "Keine Ladestationen mit Belegungsdaten im Suchradius."
       : "Keine Ladestationen im gewählten Suchradius gefunden."}</p>`;
@@ -795,7 +802,7 @@ function renderEv() {
   $("charging-list").innerHTML = stations.slice(0, state.evLimit).map((station) => `<button class="ev-card" type="button" data-charging="${escapeHtml(station.id)}">
       <span class="ev-card-top"><strong>${escapeHtml(station.name)}</strong><span class="ev-tag">${cents.format(station.distance)} km</span></span>
       <span class="ev-row-text">${escapeHtml(station.address)} · ${station.total} Ladepunkte${station.powersKw?.length ? ` · bis ${cents.format(Math.max(...station.powersKw))} kW` : ""}</span>
-      <span class="ev-row-text">${station.source === "ocpi" ? `${evOccupancy(station)} · ${measurementDate.format(station.sampled * 1000)}`
+      <span class="ev-row-text">${station.source !== "register" ? `${evOccupancy(station)} · ${measurementDate.format(station.sampled * 1000)}`
         : "Belegung unbekannt"}</span>
       ${station.best ? `<span class="ev-best">Geringste beobachtete Auslastung · ${slotLabel(station.best)}</span>` : ""}
     </button>`).join("");
@@ -804,7 +811,8 @@ function renderEv() {
 }
 
 function chargingDetails(station) {
-  const feed = station.source === "ocpi";
+  const feed = station.source !== "register";
+  const enbw = station.source === "enbw";
   const slots = station.slots || [];
   showDialog(station.name, `<div class="dialog-copy">
     <p>${escapeHtml(station.address)} · ${station.total} Ladepunkte</p>
@@ -814,7 +822,8 @@ function chargingDetails(station) {
       <table class="history-table"><caption>Auslastung nach Zeitfenster</caption><thead><tr><th>Uhrzeit</th><th>Messtage</th><th>Auslastung*</th></tr></thead>
       <tbody>${slots.map((slot) => `<tr><td>${slotLabel(slot)}</td><td>${slot.days}</td><td>${Math.round(slot.utilization * 100)} %</td></tr>`).join("")}</tbody></table>
       <p class="dialog-note">* Durchschnittlicher Anteil ladender Ladepunkte unter den Ladepunkten mit eindeutigem Status. Grundlage sind Stichproben aus bis zu 42 Tagen.</p>`
-      : feed ? '<p class="dialog-note">Für einen Vergleich werden mindestens zwei Zeitfenster mit je drei Messtagen benötigt.</p>' : ''}
+      : feed ? `<p class="dialog-note">Für einen Vergleich werden mindestens zwei Zeitfenster mit je ${enbw ? "sieben" : "drei"} Messtagen benötigt.</p>` : ''}
+    ${enbw ? '<p class="dialog-note source-links">Quelle: <a href="https://mobilithek.info/offers/907575401287241728" target="_blank" rel="noopener">EnBW mobility+ über die Mobilithek</a> · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>. Die Statusdaten wurden mit dem Ladesäulenregister verknüpft und auf Stationsebene zusammengefasst.</p>' : ''}
     <a class="directions" href="https://www.openstreetmap.org/?mlat=${Number(station.lat)}&amp;mlon=${Number(station.lon)}#map=17/${Number(station.lat)}/${Number(station.lon)}" target="_blank" rel="noopener">Standort öffnen ${icon("arrow_forward")}</a>
   </div>`);
 }
