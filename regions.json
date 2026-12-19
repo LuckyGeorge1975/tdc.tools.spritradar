@@ -1,0 +1,5 @@
+[
+  {"id":"muenchen","name":"München","region":"Bayern","postal":"80331","lat":48.1374,"lon":11.5755,"maxRadius":10},
+  {"id":"berlin","name":"Berlin","region":"Berlin","postal":"10115","lat":52.5200,"lon":13.4050,"maxRadius":10},
+  {"id":"hamburg","name":"Hamburg","region":"Hamburg","postal":"20095","lat":53.5500,"lon":9.9937,"maxRadius":10}
+]

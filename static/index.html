@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#20291c">
+  <meta name="spritradar-mode" content="server">
+  <title>SpritRadar – Tankpreise und Prognose</title>
+  <link rel="icon" href="favicon.ico">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="#uebersicht" aria-label="SpritRadar Übersicht">
+        <span class="brand-icon"><span class="icon" aria-hidden="true">local_gas_station</span></span>
+        Sprit<span>Radar</span>
+      </a>
+      <nav aria-label="Navigation">
+        <a href="#uebersicht" class="active">Übersicht</a>
+        <a href="#prognose">7-Tage-Prognose</a>
+        <a href="#laden" data-pages hidden>E-Laden</a>
+      </nav>
+      <button type="button" class="mode" id="mode" aria-label="Datenquelle und Aktualisierung"><span class="status-dot"></span><span id="mode-text">Datenquelle …</span></button>
+    </div>
+  </header>
+
+  <main class="wrap" id="uebersicht">
+    <section class="intro" aria-labelledby="main-title">
+      <div>
+        <div class="eyebrow"><span class="icon" aria-hidden="true">location_on</span> <span id="area-label">München, Bayern</span></div>
+        <h1 id="main-title">Tankpreise in deiner Nähe</h1>
+        <p>Vergleiche gemessene Preise und finde den besten Zeitpunkt zum Tanken.</p>
+      </div>
+      <a class="charging-jump" href="#laden" data-pages hidden>E-Ladestationen <span class="icon" aria-hidden="true">arrow_forward</span></a>
+      <div class="freshness">
+        <div><small id="freshness-label">Zuletzt aktualisiert</small><strong id="updated">–</strong></div>
+        <button id="refresh" class="icon-button" aria-label="Preise aktualisieren" title="Preise aktualisieren"><span class="icon" aria-hidden="true">refresh</span></button>
+      </div>
+    </section>
+
+    <section class="filters" aria-label="Gebiet und Kraftstoff">
+      <div class="field location-field">
+        <label for="place-input">Ort oder Postleitzahl</label>
+        <form id="place-form" role="search" autocomplete="off">
+          <span class="icon" aria-hidden="true">search</span>
+          <input id="place-input" placeholder="Stadt oder PLZ eingeben" value="München" aria-controls="place-results">
+          <button type="submit" class="icon-button search-submit" aria-label="Ort suchen" title="Ort suchen"><span class="icon" aria-hidden="true">arrow_forward</span></button>
+        </form>
+        <div id="place-results" class="place-results" hidden></div>
+      </div>
+      <div class="field radius-field">
+        <label for="radius">Suchradius</label>
+        <div class="select-wrap">
+          <span class="icon" aria-hidden="true">my_location</span>
+          <select id="radius">
+            <option value="2">2 km</option><option value="5" selected>5 km</option>
+            <option value="10">10 km</option><option value="15">15 km</option><option value="25">25 km</option>
+          </select>
+        </div>
+      </div>
+      <div class="field fuel-field">
+        <span class="field-label" id="fuel-label">Kraftstoff</span>
+        <div class="segments" role="group" aria-labelledby="fuel-label">
+          <button type="button" data-fuel="e10" aria-pressed="true">Super E10</button>
+          <button type="button" data-fuel="e5" aria-pressed="false">Super E5</button>
+          <button type="button" data-fuel="diesel" aria-pressed="false">Diesel</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="message" class="message" role="status" hidden></div>
+
+    <div class="dashboard">
+      <section class="panel map-panel" aria-labelledby="map-title">
+        <div class="panel-head">
+          <div class="heading-group">
+            <span class="section-icon icon" aria-hidden="true">explore</span>
+            <div><h2 id="map-title">Tankstellenkarte</h2><p id="map-count">Tankstellen werden geladen</p></div>
+          </div>
+          <span class="map-area"><span class="icon" aria-hidden="true">location_on</span><span id="map-area">München</span></span>
+        </div>
+        <div class="map">
+          <div id="map-viewport" class="map-viewport" aria-label="Karte mit Tankstellenpreisen">
+            <div class="tiles" id="tiles"></div>
+            <div class="pins" id="pins"></div>
+          </div>
+          <div class="map-tools" aria-label="Kartensteuerung">
+            <button type="button" id="zoom-in" aria-label="Karte vergrößern" title="Vergrößern"><span class="icon" aria-hidden="true">add</span></button>
+            <button type="button" id="zoom-out" aria-label="Karte verkleinern" title="Verkleinern"><span class="icon" aria-hidden="true">remove</span></button>
+            <button type="button" id="map-reset" aria-label="Karte auf Suchgebiet zentrieren" title="Suchgebiet zentrieren"><span class="icon" aria-hidden="true">my_location</span></button>
+          </div>
+          <div class="map-legend"><span><i></i> Tiefstpreis</span><span><i></i> Weitere Preise</span></div>
+          <div class="attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a></div>
+        </div>
+      </section>
+
+      <section class="panel station-panel" aria-labelledby="station-title">
+        <div class="panel-head">
+          <div class="heading-group">
+            <span class="section-icon icon" aria-hidden="true">local_gas_station</span>
+            <div><h2 id="station-title">Tankstellen</h2><p id="station-subtitle">Super E10 · Preis pro Liter</p></div>
+          </div>
+          <div class="sort">
+            <span class="icon" aria-hidden="true">filter_list</span>
+            <select id="station-sort" aria-label="Tankstellen sortieren">
+              <option value="price">Preis</option><option value="distance">Entfernung</option><option value="change">Änderung</option>
+            </select>
+          </div>
+        </div>
+        <div class="station-list" id="station-list" aria-busy="true"><div class="empty">Preise werden geladen …</div></div>
+        <button class="all-stations" id="all-stations" hidden>Alle Tankstellen <span class="icon" aria-hidden="true">arrow_forward</span></button>
+      </section>
+    </div>
+
+    <section class="forecast" id="prognose" aria-labelledby="forecast-title">
+      <div class="forecast-heading">
+        <div class="heading-group">
+          <span class="section-icon icon" aria-hidden="true">show_chart</span>
+          <div><h2 id="forecast-title">7-Tage-Prognose</h2><p id="forecast-subtitle">Geschätzter Preisverlauf im Suchgebiet</p></div>
+        </div>
+        <button class="method" id="method" type="button"><span class="icon" aria-hidden="true">info</span> Zur Prognose</button>
+      </div>
+      <div class="forecast-grid">
+        <div class="best-day" id="best-day"></div>
+        <div class="panel chart-panel">
+          <div class="chart-head">
+            <div><h3 id="chart-title">Super E10</h3><p>Erwarteter Preis in € / l</p></div>
+            <div class="chart-key"><span><i></i> Schätzung</span><span id="range-key"><i></i> Schätzspanne</span></div>
+          </div>
+          <div class="chart-body" id="chart-wrap">
+            <canvas id="chart" aria-hidden="true"></canvas>
+            <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+            <div id="chart-empty" class="empty" hidden>Für diese Auswahl sind keine Preise verfügbar.</div>
+          </div>
+          <div id="chart-dates" class="chart-dates" aria-label="Preise je Prognosetag"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="forecast" id="laden" data-pages hidden aria-labelledby="charging-title">
+      <div class="forecast-heading">
+        <div class="heading-group">
+          <span class="section-icon icon" aria-hidden="true">location_on</span>
+          <div><h2 id="charging-title">E-Ladestationen</h2><p id="charging-subtitle">Ladepunkte im gewählten Suchgebiet</p></div>
+        </div>
+        <label class="ev-filter"><input type="checkbox" id="ev-only-measured"> Mit Belegungsdaten</label>
+      </div>
+      <div class="panel ev-panel">
+        <p id="charging-status" class="ev-status" role="status">Die Ladepunkte werden geladen.</p>
+        <div id="charging-list" class="ev-list"></div>
+        <button id="ev-more" type="button" class="all-stations" hidden>Weitere Ladestationen</button>
+      </div>
+    </section>
+
+    <footer><span id="source-note">Beispieldaten · Tankerkönig im Livebetrieb</span><span>Ortssuche: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> und <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></span></footer>
+  </main>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <h2 id="dialog-title"></h2>
+      <form method="dialog"><button class="icon-button" aria-label="Schließen"><span class="icon" aria-hidden="true">close</span></button></form>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

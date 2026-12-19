@@ -1,0 +1,782 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const fuelNames = {e10: "Super E10", e5: "Super E5", diesel: "Diesel"};
+const precise = new Intl.NumberFormat("de-DE", {minimumFractionDigits: 3, maximumFractionDigits: 3});
+const cents = new Intl.NumberFormat("de-DE", {maximumFractionDigits: 1});
+const clock = new Intl.DateTimeFormat("de-DE", {hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin"});
+const dayName = new Intl.DateTimeFormat("de-DE", {weekday: "long"});
+const shortDay = new Intl.DateTimeFormat("de-DE", {weekday: "short"});
+const dateLabel = new Intl.DateTimeFormat("de-DE", {day: "2-digit", month: "2-digit"});
+const fullDate = new Intl.DateTimeFormat("de-DE", {weekday: "long", day: "numeric", month: "long"});
+const measurementDate = new Intl.DateTimeFormat("de-DE", {
+  day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin",
+});
+const pages = document.querySelector('meta[name="spritradar-mode"]').content === "pages";
+const state = {
+  place: {name: "München", region: "Bayern", lat: 48.1374, lon: 11.5755},
+  radius: 5, fuel: "e10", sort: "price", data: null, places: [],
+  mode: null, selectedDay: null, loading: false, watching: false, pollSeconds: 300,
+  ev: null, evLimit: 6,
+};
+const viewport = $("map-viewport");
+const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
+let areaRequest, placeRequest, placeTimer, retryTimer, evRequest;
+let chartCoordinates = [];
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
+}
+
+function icon(name, classes = "") {
+  return `<span class="icon ${classes}" aria-hidden="true">${name}</span>`;
+}
+
+async function getJSON(path, params, signal) {
+  let url;
+  if (pages) {
+    if (path === "/api/places") {
+      const query = params.q.toLocaleLowerCase("de");
+      return {places: state.places.filter((place) =>
+        [place.name, place.id, place.postal].some((value) => value.toLocaleLowerCase("de").includes(query)))};
+    }
+    const file = path === "/api/config" ? "config.json" : path === "/api/ev"
+      ? `ev/${state.place.id}.json` : `${state.place.id}/${params.radius}.json`;
+    url = new URL(`data/${file}`, document.baseURI);
+  } else {
+    url = new URL(path, location.origin);
+    url.search = new URLSearchParams(params || {});
+  }
+  const response = await fetch(url, {signal, cache: "no-cache"});
+  if (!response.ok && pages) throw new Error("Die zuletzt veröffentlichten Messwerte konnten nicht geladen werden.");
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
+    error.retryAfter = data.retryAfter;
+    throw error;
+  }
+  return pages && path === "/api/area" ? data[params.fuel] : data;
+}
+
+function status(message = "") {
+  $("message").textContent = message;
+  $("message").hidden = !message;
+}
+
+function renderAreaLabels() {
+  const {name, region} = state.place;
+  $("area-label").textContent = region && name !== region ? `${name}, ${region}` : name;
+  $("map-area").textContent = name;
+  $("station-subtitle").textContent = `${fuelNames[state.fuel]} · Preis pro Liter`;
+  $("chart-title").textContent = fuelNames[state.fuel];
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  $("mode").classList.toggle("live", mode === "live" || mode === "snapshot");
+  $("mode-text").textContent = mode === "snapshot" ? "Messwerte" : mode === "live"
+    ? (state.watching ? "Beobachtung aktiv" : "Livepreise") : "Demo-Modus";
+  $("source-note").innerHTML = (mode === "live" || mode === "snapshot")
+    ? 'Preisdaten: <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Tankerkönig</a> · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>'
+    : "Demo-Modus · Preise und Änderungen sind Beispiele";
+}
+
+async function loadArea({reset = false} = {}) {
+  areaRequest?.abort();
+  clearTimeout(retryTimer);
+  const controller = new AbortController();
+  areaRequest = controller;
+  state.loading = true;
+  if (reset) {
+    state.data = null;
+    state.selectedDay = null;
+    renderData();
+  }
+  $("refresh").setAttribute("aria-busy", "true");
+  $("station-list").setAttribute("aria-busy", "true");
+  status();
+  try {
+    const {lat, lon} = state.place;
+    const data = await getJSON("/api/area", {lat, lon, radius: state.radius, fuel: state.fuel}, controller.signal);
+    if (controller.signal.aborted) return;
+    state.data = data;
+    setMode(data.mode);
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error.retryAfter) {
+      status(`${error.message} Die Abfrage wird in ${error.retryAfter} Sekunden wiederholt.`);
+      retryTimer = setTimeout(() => loadArea(), error.retryAfter * 1000 + 100);
+    } else {
+      status(state.data ? "Aktualisierung fehlgeschlagen. Die zuletzt geladenen Preise bleiben sichtbar." : error.message);
+    }
+  } finally {
+    if (!controller.signal.aborted) {
+      state.loading = false;
+      $("refresh").setAttribute("aria-busy", "false");
+      $("station-list").setAttribute("aria-busy", "false");
+      renderData();
+    }
+  }
+}
+
+function sortedStations() {
+  const stations = [...(state.data?.stations || [])];
+  const byPrice = (a, b) => (a.price ?? Infinity) - (b.price ?? Infinity) || a.distance - b.distance;
+  if (state.sort === "distance") return stations.sort((a, b) => a.distance - b.distance || byPrice(a, b));
+  if (state.sort === "change") return stations.sort((a, b) => (b.changedAt || 0) - (a.changedAt || 0) || byPrice(a, b));
+  return stations.sort(byPrice);
+}
+
+function lowestPrice(stations) {
+  return Math.min(...stations.flatMap((station) => station.price === null ? [] : [station.price]));
+}
+
+function priceMarkup(value) {
+  const formatted = precise.format(value);
+  return `${formatted.slice(0, -1)}<sup class="minor">${formatted.slice(-1)}</sup>`;
+}
+
+function deltaMarkup(station) {
+  if (!station.change) return "";
+  const lower = station.change < 0;
+  const amount = cents.format(Math.abs(station.change) * 100);
+  return `<span class="delta ${lower ? "down" : "up"}" title="Erfasst um ${clock.format(station.changedAt * 1000)} Uhr">
+    ${icon(lower ? "arrow_downward" : "arrow_upward")}${lower ? "−" : "+"}${amount} ct</span>`;
+}
+
+function stationRow(station, bestPrice) {
+  const best = station.price === bestPrice;
+  const brand = station.brand;
+  const color = {JET: "badge-yellow", Aral: "badge-blue", Shell: "badge-yellow", Esso: "badge-red",
+    TotalEnergies: "badge-red", OMV: "badge-blue"}[brand] || "";
+  const price = station.price === null
+    ? `<small>${station.isOpen ? "Kein Preis" : "Geschlossen"}</small>`
+    : `<strong aria-label="${precise.format(station.price)} Euro pro Liter">${priceMarkup(station.price)} <small>€</small></strong>${deltaMarkup(station)}`;
+  return `<button class="station-row" type="button" data-station="${escapeHtml(station.id)}">
+    <span class="station-badge ${color}">${icon("local_gas_station")}</span>
+    <span class="station-info">
+      <span class="station-name">${escapeHtml(brand)}</span>
+      <span class="station-address">${escapeHtml(station.address || station.name)}</span>
+      <span class="station-distance">${cents.format(station.distance)} km</span>
+    </span>
+    <span class="station-cost ${best ? "best" : ""}">${price}</span>
+    ${icon("chevron_right", "chevron")}
+  </button>`;
+}
+
+function renderData() {
+  const stations = sortedStations();
+  const best = lowestPrice(stations);
+  renderAreaLabels();
+  $("updated").textContent = state.data ? pages
+    ? measurementDate.format(state.data.updated * 1000) : `${clock.format(state.data.updated * 1000)} Uhr` : "–";
+  $("freshness-label").textContent = pages ? "Letzte Messung" : "Zuletzt aktualisiert";
+  if (state.mode === "snapshot" && state.data && Date.now() / 1000 - state.data.updated > 8 * 3600 && $("message").hidden) {
+    status("Die letzte Preismessung liegt mehr als acht Stunden zurück.");
+  }
+  $("map-count").textContent = state.data
+    ? `${stations.length} ${stations.length === 1 ? "Tankstelle" : "Tankstellen"} im Umkreis von ${state.radius} km`
+    : state.loading ? "Tankstellen werden geladen" : "Keine Preisdaten verfügbar";
+  $("station-list").innerHTML = stations.length ? stations.slice(0, 4).map((s) => stationRow(s, best)).join("")
+    : `<div class="empty">${state.loading ? "Preise werden geladen …" : state.data
+      ? "Keine Tankstellen in diesem Umkreis." : "Keine Preisdaten verfügbar."}</div>`;
+  $("all-stations").hidden = stations.length <= 4;
+  $("all-stations").innerHTML = `Alle ${stations.length} Tankstellen ${icon("arrow_forward")}`;
+  renderPins();
+  renderForecast();
+}
+
+function showDialog(title, body) {
+  $("dialog-title").textContent = title;
+  $("dialog-body").innerHTML = body;
+  if (!$("dialog").open) $("dialog").showModal();
+  else $("dialog").querySelector(".icon-button").focus();
+}
+
+function stationDetails(station) {
+  const {price, changedAt, change, isOpen, address, distance, lat, lon, name, brand} = station;
+  const changeText = changedAt && change ? `<p>Letzte erfasste Änderung: <strong>${change < 0 ? "−" : "+"}${cents.format(Math.abs(change) * 100)} ct</strong> · ${fullDate.format(new Date(changedAt * 1000))}, ${clock.format(changedAt * 1000)} Uhr.</p>`
+    : '<p class="dialog-note">Keine erfasste Preisänderung in den letzten 24 Stunden.</p>';
+  const directions = state.mode === "live" || state.mode === "snapshot"
+    ? `<a class="directions" href="https://www.openstreetmap.org/?mlat=${Number(lat)}&amp;mlon=${Number(lon)}#map=17/${Number(lat)}/${Number(lon)}" target="_blank" rel="noopener">Standort öffnen ${icon("arrow_forward")}</a>`
+    : '<p class="dialog-note">Beispielstandort im Demo-Modus.</p>';
+  const history = station.history?.length ? `<table class="history-table">
+    <caption>Letzte Stichproben · ${fuelNames[state.fuel]}</caption><thead><tr><th>Zeitpunkt</th><th>€ / l</th></tr></thead>
+    <tbody>${[...station.history].reverse().map((sample) => `<tr><td>${measurementDate.format(sample.at * 1000)}</td>
+    <td>${precise.format(sample.price)}</td></tr>`).join("")}</tbody></table>` : "";
+  showDialog(brand, `<div class="dialog-copy">
+    <p>${escapeHtml(address || name)} · ${cents.format(distance)} km vom Suchort</p>
+    <p class="dialog-price"><strong>${price === null ? "Kein Preis verfügbar" : `${precise.format(price)} €/l`}</strong></p>
+    <p>${fuelNames[state.fuel]} · ${isOpen ? "Geöffnet" : "Geschlossen"}</p>
+    ${changeText}${history}${directions}</div>`);
+}
+
+function closePlaces() {
+  clearTimeout(placeTimer);
+  placeRequest?.abort();
+  $("place-results").hidden = true;
+}
+
+function showPlaces(places) {
+  const results = $("place-results");
+  results.hidden = false;
+  results.innerHTML = places.length ? places.map((place, i) => `<button type="button" data-place="${i}">
+    ${icon("location_on")}<span><strong>${escapeHtml(place.name)}</strong>
+    <small>${escapeHtml([place.postal, place.region].filter(Boolean).join(" · "))}</small></span></button>`).join("")
+    : `<p>${pages ? "Dieses Gebiet wird derzeit nicht erfasst." : "Kein Ort in Deutschland gefunden."}</p>`;
+}
+
+async function searchPlaces({acceptSingle = false} = {}) {
+  clearTimeout(placeTimer);
+  placeRequest?.abort();
+  const query = $("place-input").value.trim();
+  if (query.length < 2) {
+    $("place-results").hidden = false;
+    state.results = state.places;
+    showPlaces(state.places);
+    return;
+  }
+  const controller = new AbortController();
+  placeRequest = controller;
+  try {
+    const {places} = await getJSON("/api/places", {q: query}, controller.signal);
+    if (controller.signal.aborted) return;
+    if (acceptSingle && places.length === 1) {
+      selectPlace(places[0]);
+      return;
+    }
+    state.results = places;
+    showPlaces(places);
+  } catch {
+    if (controller.signal.aborted) return;
+    $("place-results").hidden = false;
+    $("place-results").innerHTML = "<p>Ortssuche gerade nicht erreichbar.</p>";
+  }
+}
+
+function selectPlace(place) {
+  state.place = place;
+  $("place-input").value = place.name;
+  closePlaces();
+  updateRadii();
+  resetMap();
+  loadArea({reset: true});
+  if (pages) loadEv();
+}
+
+function updateRadii() {
+  if (!pages) return;
+  const select = $("radius");
+  const limit = state.place.maxRadius;
+  for (const option of select.options) {
+    option.disabled = Number(option.value) > limit;
+    option.hidden = option.disabled;
+  }
+  state.radius = Math.min(state.radius, limit);
+  select.value = String(state.radius);
+}
+
+function projected(lat, lon, zoom) {
+  const scale = 256 * 2 ** zoom;
+  const sin = Math.sin(lat * Math.PI / 180);
+  return {x: (lon + 180) / 360 * scale,
+    y: (.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale};
+}
+
+function unprojected(x, y, zoom) {
+  const scale = 256 * 2 ** zoom;
+  return {lon: x / scale * 360 - 180,
+    lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y / scale))) * 180 / Math.PI};
+}
+
+function renderMap() {
+  const width = viewport.clientWidth;
+  const height = viewport.clientHeight;
+  if (!width || !height) return;
+  const tileZoom = Math.min(17, Math.ceil(map.zoom));
+  const factor = 2 ** (map.zoom - tileZoom);
+  const center = projected(map.lat, map.lon, tileZoom);
+  const left = center.x - width / (2 * factor);
+  const top = center.y - height / (2 * factor);
+  const visible = new Set();
+  for (let x = Math.floor(left / 256); x <= Math.floor((left + width / factor) / 256); x++) {
+    for (let y = Math.floor(top / 256); y <= Math.floor((top + height / factor) / 256); y++) {
+      if (x < 0 || y < 0 || x >= 2 ** tileZoom || y >= 2 ** tileZoom) continue;
+      const key = `${tileZoom}/${x}/${y}`;
+      visible.add(key);
+      let tile = map.tiles.get(key);
+      if (!tile) {
+        tile = new Image();
+        tile.alt = "";
+        tile.draggable = false;
+        tile.src = pages ? `https://tile.openstreetmap.org/${key}.png` : `/tiles/${key}.png`;
+        tile.addEventListener("error", () => { tile.hidden = true; }, {once: true});
+        $("tiles").append(tile);
+        map.tiles.set(key, tile);
+      }
+      const size = 256 * factor;
+      tile.style.width = `${size + .45}px`;
+      tile.style.height = `${size + .45}px`;
+      tile.style.transform = `translate(${(x * 256 - left) * factor}px,${(y * 256 - top) * factor}px)`;
+    }
+  }
+  for (const [key, tile] of map.tiles) {
+    if (!visible.has(key)) {
+      tile.remove();
+      map.tiles.delete(key);
+    }
+  }
+  for (const pin of $("pins").children) {
+    const point = projected(Number(pin.dataset.lat), Number(pin.dataset.lon), tileZoom);
+    const x = (point.x - left) * factor;
+    const y = (point.y - top) * factor;
+    pin.hidden = x < 12 || y < 15 || x > width - 12 || y > height - 12;
+    pin.style.left = `${x}px`;
+    pin.style.top = `${y}px`;
+  }
+  $("zoom-in").disabled = map.zoom >= 17;
+  $("zoom-out").disabled = map.zoom <= 7;
+}
+
+function renderPins() {
+  const stations = state.data?.stations || [];
+  const best = lowestPrice(stations);
+  $("pins").innerHTML = stations.filter((s) => s.price !== null).map((s) => {
+    const cost = precise.format(s.price);
+    return `<button class="map-pin ${s.price === best ? "best" : ""}" type="button" data-station="${escapeHtml(s.id)}"
+      data-lat="${Number(s.lat)}" data-lon="${Number(s.lon)}" aria-label="${escapeHtml(s.brand)}: ${cost} Euro pro Liter">
+      ${icon("local_gas_station")}${cost}</button>`;
+  }).join("");
+  renderMap();
+}
+
+function resetMap() {
+  map.lat = state.place.lat;
+  map.lon = state.place.lon;
+  const pixels = Math.max(75, Math.min(viewport.clientWidth, viewport.clientHeight) / 2 - 13);
+  const metersPerPixel = state.radius * 1000 / pixels;
+  map.zoom = Math.max(7, Math.min(17, Math.log2(156543.03 * Math.cos(map.lat * Math.PI / 180) / metersPerPixel)));
+  renderMap();
+}
+
+function changeZoom(delta) {
+  map.zoom = Math.max(7, Math.min(17, map.zoom + delta));
+  renderMap();
+}
+
+function panMap(dx, dy) {
+  const center = projected(map.lat, map.lon, map.zoom);
+  const next = unprojected(center.x - dx, center.y - dy, map.zoom);
+  map.lat = Math.max(-80, Math.min(80, next.lat));
+  map.lon = Math.max(-179, Math.min(179, next.lon));
+  renderMap();
+}
+
+function localDate(point) {
+  return new Date(`${point.date}T12:00:00`);
+}
+
+function renderForecast() {
+  const forecast = state.data?.forecast;
+  const points = forecast?.points || [];
+  const valid = points.filter((p) => p.price !== null);
+  const best = valid.reduce((lowest, point) => lowest && lowest.price <= point.price ? lowest : point, null);
+  const distinct = best && valid.some((p) => p.price !== best.price);
+  const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose" : "Geschätzter Preisverlauf im Suchgebiet";
+  $("forecast-subtitle").textContent = forecastLabel;
+  $("range-key").hidden = !valid.some((p) => p.low !== null);
+  $("chart-empty").hidden = Boolean(valid.length);
+  $("chart-empty").textContent = state.loading ? "Prognose wird geladen …" : "Für diese Auswahl sind keine Preise verfügbar.";
+  $("best-day").innerHTML = best ? `<div class="best-label">${icon("show_chart")}${distinct ? "Günstigster Prognosetag" : "Prognosebasis"}</div>
+    <div class="best-date">${distinct ? `${dayName.format(localDate(best))}, ${dateLabel.format(localDate(best))}` : "Aktueller Median"}</div>
+    <strong class="best-price">${precise.format(best.price)} <small>€ / l</small></strong>
+    <p>${distinct ? `Niedrigster geschätzter ${fuelNames[state.fuel]}-Preis der kommenden sieben Tage.`
+      : forecast.mode === "history" ? "Die geschätzten Tagespreise liegen auf demselben Niveau."
+        : "Bis genug Messwerte vorliegen, wird der aktuelle Median fortgeschrieben."}</p>`
+    : `<div class="best-label">${icon("show_chart")} Ausblick</div><div class="best-date">${state.loading ? "Prognose lädt …" : "Keine Prognose verfügbar"}</div>
+    <p>Die Prognose benötigt verfügbare Preise im gewählten Gebiet.</p>`;
+  $("chart-dates").innerHTML = points.map((point, index) => {
+    const date = localDate(point);
+    const range = point.low === null ? "" : `, Spanne ${precise.format(point.low)} bis ${precise.format(point.high)} Euro`;
+    const cost = point.price === null ? "kein Preis" : `${precise.format(point.price)} Euro pro Liter${range}`;
+    return `<button type="button" data-day="${index}" aria-pressed="${index === state.selectedDay}"
+      aria-label="${fullDate.format(date)}: ${cost}" ${point.price === null ? "disabled" : ""}>
+      ${shortDay.format(date).replace(".", "")}<time datetime="${point.date}">${dateLabel.format(date)}</time></button>`;
+  }).join("");
+  drawChart();
+}
+
+function canvasCurve(ctx, points) {
+  for (let i = 1; i < points.length; i++) {
+    const previous = points[i - 1];
+    const current = points[i];
+    const middle = (previous.x + current.x) / 2;
+    ctx.bezierCurveTo(middle, previous.y, middle, current.y, current.x, current.y);
+  }
+}
+
+function drawChart() {
+  const canvas = $("chart");
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const dpr = devicePixelRatio || 1;
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const points = state.data?.forecast.points || [];
+  const tooltip = $("chart-tooltip");
+  tooltip.hidden = true;
+  chartCoordinates = [];
+  if (!points.some((p) => p.price !== null)) return;
+
+  const left = 40, right = width - 4, top = 14, bottom = height - 5;
+  const extent = points.flatMap((p) => p.price === null ? [] : [p.low ?? p.price, p.high ?? p.price]);
+  const step = Math.max(.02, Math.ceil((Math.max(...extent) - Math.min(...extent)) / .06) * .02);
+  const low = Math.floor((Math.min(...extent) - .002) / step) * step;
+  const high = low + step * Math.max(3, Math.ceil((Math.max(...extent) - low + .002) / step));
+  const y = (n) => bottom - (n - low) / (high - low) * (bottom - top);
+  const x = (i) => left + (i + .5) * (right - left) / 7;
+
+  ctx.font = "10px Manrope, sans-serif";
+  ctx.textBaseline = "middle";
+  for (let n = low; n <= high + .00001; n += step) {
+    const lineY = y(n);
+    ctx.strokeStyle = "#e7ebdf";
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(left, lineY);
+    ctx.lineTo(right, lineY);
+    ctx.stroke();
+    ctx.fillStyle = "#5f6e54";
+    ctx.fillText(n.toFixed(2).replace(".", ",") + " €", 1, lineY);
+  }
+  ctx.setLineDash([]);
+  chartCoordinates = points.map((point, i) => ({x: x(i), y: y(point.price)}));
+  if (points.every((p) => p.low !== null)) {
+    const upper = points.map((p, i) => ({x: x(i), y: y(p.high)}));
+    const lower = points.map((p, i) => ({x: x(i), y: y(p.low)})).reverse();
+    ctx.beginPath();
+    ctx.moveTo(upper[0].x, upper[0].y);
+    canvasCurve(ctx, upper);
+    ctx.lineTo(lower[0].x, lower[0].y);
+    canvasCurve(ctx, lower);
+    ctx.closePath();
+    ctx.fillStyle = "#eaf1dd";
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.moveTo(chartCoordinates[0].x, chartCoordinates[0].y);
+  canvasCurve(ctx, chartCoordinates);
+  ctx.strokeStyle = "#668839";
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  chartCoordinates.forEach((point, i) => {
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, i === state.selectedDay ? 5 : 3.1, 0, 2 * Math.PI);
+    ctx.fillStyle = i === state.selectedDay ? "#d8f56e" : "#fff";
+    ctx.fill();
+    ctx.stroke();
+  });
+  const selected = chartCoordinates[state.selectedDay];
+  if (selected) {
+    tooltip.textContent = `${precise.format(points[state.selectedDay].price)} €/l`;
+    tooltip.style.left = `${selected.x}px`;
+    tooltip.style.top = `${Math.max(28, selected.y)}px`;
+    tooltip.hidden = false;
+  }
+}
+
+function selectDay(index) {
+  if (index === state.selectedDay) return;
+  state.selectedDay = index;
+  for (const button of $("chart-dates").children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.day) === index);
+  }
+  drawChart();
+}
+
+function showMethod() {
+  const mode = state.data?.forecast.mode;
+  const description = mode === "demo" ? "Die Beispieldaten zeigen, wie ein siebentägiger Verlauf aussehen kann. Die angezeigten Preise und Preisänderungen sind illustrativ."
+    : mode === "history" ? `Die Schätzung kombiniert den letzten Median im Suchgebiet mit Wochentagsmustern aus ${state.data.forecast.historyDays} qualifizierten Messtagen. Die Schätzspanne orientiert sich an der beobachteten Streuung.`
+      : "Bei weniger als sieben qualifizierten Messtagen wird der aktuelle Median für alle sieben Tage fortgeschrieben.";
+  showDialog("So entsteht die Prognose", `<div class="dialog-copy"><p>${description}</p>
+    <p class="dialog-note">Ein Preiswechsel wird beim Abruf erfasst. Der angezeigte Zeitpunkt kann von der tatsächlichen Umstellungszeit an der Tankstelle abweichen.</p></div>`);
+}
+
+async function loadEv() {
+  evRequest?.abort();
+  const controller = new AbortController();
+  evRequest = controller;
+  state.ev = null;
+  state.evLimit = 6;
+  renderEv();
+  try {
+    const data = await getJSON("/api/ev", {}, controller.signal);
+    if (controller.signal.aborted) return;
+    state.ev = data;
+    renderEv();
+  } catch {
+    if (!controller.signal.aborted) $("charging-status").textContent = "Die Ladedaten konnten nicht geladen werden.";
+  }
+}
+
+function slotLabel(slot) {
+  const hour = String(slot.hour).padStart(2, "0");
+  return `${hour}:00–${String(slot.hour + 3).padStart(2, "0")}:00 Uhr`;
+}
+
+function evOccupancy(station) {
+  return station.free + station.occupied
+    ? `${station.free} frei · ${station.occupied} laden · ${station.total - station.free - station.occupied} sonstige`
+    : "Kein auswertbarer Belegungsstatus in der Stichprobe";
+}
+
+function renderEv() {
+  const data = state.ev;
+  $("charging-subtitle").textContent = `${state.place.name} · ${state.radius} km Umkreis`;
+  $("charging-list").replaceChildren();
+  $("ev-more").hidden = true;
+  if (!data) {
+    $("charging-status").textContent = "Die Ladepunkte werden geladen.";
+    return;
+  }
+  const source = '<a href="https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html" target="_blank" rel="noopener">Bundesnetzagentur</a>';
+  const description = data.hasFeed
+    ? `Belegungsstatus aus geplanten Stichproben · Standortdaten: ${source} und Betreiberfeed.`
+    : `Standortdaten: ${source}. In diesem Gebiet sind noch keine Belegungsdaten verknüpft.`;
+  $("charging-status").innerHTML = description;
+  const measured = $("ev-only-measured").checked;
+  const stations = data.stations.filter((station) => station.distance <= state.radius && (!measured || station.source === "ocpi"));
+  if (!stations.length) {
+    $("charging-list").innerHTML = `<p class="ev-status">${measured ? "Keine Ladestationen mit Belegungsdaten im Suchradius."
+      : "Keine Ladestationen im gewählten Suchradius gefunden."}</p>`;
+    return;
+  }
+  $("charging-list").innerHTML = stations.slice(0, state.evLimit).map((station) => `<button class="ev-card" type="button" data-charging="${escapeHtml(station.id)}">
+      <span class="ev-card-top"><strong>${escapeHtml(station.name)}</strong><span class="ev-tag">${cents.format(station.distance)} km</span></span>
+      <span class="ev-row-text">${escapeHtml(station.address)} · ${station.total} Ladepunkte</span>
+      <span class="ev-row-text">${station.source === "ocpi" ? `${evOccupancy(station)} · ${measurementDate.format(station.sampled * 1000)}`
+        : "Belegung unbekannt"}</span>
+      ${station.best ? `<span class="ev-best">Geringste beobachtete Auslastung · ${slotLabel(station.best)}</span>` : ""}
+    </button>`).join("");
+  $("ev-more").hidden = stations.length <= state.evLimit;
+  $("ev-more").textContent = `Weitere Ladestationen anzeigen (${stations.length - state.evLimit})`;
+}
+
+function chargingDetails(station) {
+  const feed = station.source === "ocpi";
+  const slots = station.slots || [];
+  showDialog(station.name, `<div class="dialog-copy">
+    <p>${escapeHtml(station.address)} · ${station.total} Ladepunkte</p>
+    ${feed ? `<p>${evOccupancy(station)} · zuletzt gemessen am ${measurementDate.format(station.sampled * 1000)} Uhr.</p>`
+      : '<p>Belegung unbekannt. Das Ladesäulenregister liefert Standortdaten.</p>'}
+    ${station.best ? `<p><strong>Geringste beobachtete Auslastung: ${slotLabel(station.best)}</strong></p>
+      <table class="history-table"><caption>Auslastung nach Zeitfenster</caption><thead><tr><th>Uhrzeit</th><th>Messtage</th><th>Ladevorgänge*</th></tr></thead>
+      <tbody>${slots.map((slot) => `<tr><td>${slotLabel(slot)}</td><td>${slot.days}</td><td>${Math.round(slot.utilization * 100)} %</td></tr>`).join("")}</tbody></table>
+      <p class="dialog-note">* Durchschnittlicher Anteil ladender Ladepunkte unter den Ladepunkten mit eindeutigem Status. Grundlage sind Stichproben aus bis zu 42 Tagen.</p>`
+      : feed ? '<p class="dialog-note">Für einen Vergleich werden mindestens zwei Zeitfenster mit je drei Messtagen benötigt.</p>' : ''}
+    <a class="directions" href="https://www.openstreetmap.org/?mlat=${Number(station.lat)}&amp;mlon=${Number(station.lon)}#map=17/${Number(station.lat)}/${Number(station.lon)}" target="_blank" rel="noopener">Standort öffnen ${icon("arrow_forward")}</a>
+  </div>`);
+}
+
+function showSource() {
+  if (pages) {
+    const text = state.mode === "snapshot"
+      ? "Die Preise stammen aus den letzten geplanten Messungen über Tankerkönig. Pro Tag sind vier Abrufe je Gebiet eingeplant."
+      : "Bis zur ersten erfolgreichen Tankerkönig-Abfrage zeigt das Suchgebiet Beispieldaten. Diese werden im Archiv nicht gespeichert.";
+    showDialog("Daten und Aktualisierung", `<div class="dialog-copy"><p>${text}</p>
+      <p>Die Uhrzeit einer Preisänderung gibt an, wann der neue Preis zuerst gemessen wurde.</p></div>`);
+    return;
+  }
+  if (state.mode !== "live") {
+    showDialog("Demo-Modus", `<div class="dialog-copy">
+      <p>Tankstellenpreise, Änderungen und Prognose sind Beispieldaten. Für Livepreise muss ein eigener Tankerkönig-API-Schlüssel auf dem Server hinterlegt sein.</p>
+      <a class="directions" href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Zu Tankerkönig ${icon("arrow_forward")}</a></div>`);
+    return;
+  }
+  showDialog("Livepreise und Aktualisierung", `<div class="dialog-copy">
+    <p>Die Preise kommen von Tankerkönig. Du kannst sie manuell aktualisieren oder das gewählte Gebiet bei sichtbarer Seite alle ${state.pollSeconds / 60} Minuten beobachten.</p>
+    <button class="watch-button" type="button" id="watch-toggle">${state.watching ? "Beobachtung beenden" : "Beobachtung starten"}</button></div>`);
+  $("watch-toggle").addEventListener("click", () => {
+    state.watching = !state.watching;
+    setMode("live");
+    $("dialog").close();
+    if (state.watching) loadArea();
+  });
+}
+
+$("place-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  searchPlaces({acceptSingle: true});
+});
+$("place-input").addEventListener("focus", () => {
+  if (!$("place-results").hidden) return;
+  state.results = state.places;
+  showPlaces(state.places);
+});
+$("place-input").addEventListener("input", () => {
+  clearTimeout(placeTimer);
+  placeRequest?.abort();
+  $("place-results").hidden = true;
+  placeTimer = setTimeout(searchPlaces, 290);
+});
+$("place-input").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closePlaces();
+  if (event.key === "ArrowDown" && !$("place-results").hidden) {
+    event.preventDefault();
+    $("place-results").querySelector("button")?.focus();
+  }
+});
+$("place-results").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    $("place-input").focus();
+    closePlaces();
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? event.target.nextElementSibling : event.target.previousElementSibling;
+    if (next) next.focus();
+    else if (event.key === "ArrowUp") $("place-input").focus();
+  }
+});
+$("place-results").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-place]");
+  if (button) selectPlace(state.results[Number(button.dataset.place)]);
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".location-field")) closePlaces();
+  const charging = event.target.closest("[data-charging]");
+  if (charging) {
+    const station = state.ev?.stations.find((item) => item.id === charging.dataset.charging);
+    if (station) chargingDetails(station);
+    return;
+  }
+  const button = event.target.closest("[data-station]");
+  if (!button) return;
+  const station = state.data?.stations.find((item) => item.id === button.dataset.station);
+  if (station) stationDetails(station);
+});
+$("radius").addEventListener("change", (event) => {
+  state.radius = Number(event.target.value);
+  resetMap();
+  loadArea({reset: true});
+  state.evLimit = 6;
+  if (pages) renderEv();
+});
+$("station-sort").addEventListener("change", (event) => {
+  state.sort = event.target.value;
+  renderData();
+});
+for (const button of document.querySelectorAll("[data-fuel]")) {
+  button.addEventListener("click", () => {
+    if (state.fuel === button.dataset.fuel) return;
+    state.fuel = button.dataset.fuel;
+    document.querySelectorAll("[data-fuel]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+    loadArea({reset: true});
+  });
+}
+$("refresh").addEventListener("click", () => {
+  loadArea();
+  if (pages) loadEv();
+});
+$("all-stations").addEventListener("click", () => {
+  const stations = sortedStations();
+  const best = lowestPrice(stations);
+  showDialog(`Alle Tankstellen in ${state.place.name}`, stations.map((station) => stationRow(station, best)).join(""));
+});
+$("method").addEventListener("click", showMethod);
+$("ev-only-measured").addEventListener("change", () => {
+  state.evLimit = 6;
+  renderEv();
+});
+$("ev-more").addEventListener("click", () => {
+  state.evLimit += 12;
+  renderEv();
+});
+$("mode").addEventListener("click", showSource);
+$("zoom-in").addEventListener("click", () => changeZoom(1));
+$("zoom-out").addEventListener("click", () => changeZoom(-1));
+$("map-reset").addEventListener("click", resetMap);
+
+let dragPoint = null;
+viewport.addEventListener("pointerdown", (event) => {
+  if (event.target.closest("button") || event.button !== 0) return;
+  dragPoint = {x: event.clientX, y: event.clientY, id: event.pointerId};
+  viewport.setPointerCapture(event.pointerId);
+  viewport.classList.add("dragging");
+});
+viewport.addEventListener("pointermove", (event) => {
+  if (event.pointerId !== dragPoint?.id) return;
+  panMap(event.clientX - dragPoint.x, event.clientY - dragPoint.y);
+  dragPoint.x = event.clientX;
+  dragPoint.y = event.clientY;
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  viewport.addEventListener(type, () => {
+    dragPoint = null;
+    viewport.classList.remove("dragging");
+  });
+}
+
+$("chart-dates").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-day]");
+  if (button) selectDay(Number(button.dataset.day));
+});
+$("chart-dates").addEventListener("focusin", (event) => {
+  if (event.target.matches("[data-day]")) selectDay(Number(event.target.dataset.day));
+});
+$("chart-wrap").addEventListener("pointermove", (event) => {
+  if (!chartCoordinates.length || event.pointerType !== "mouse") return;
+  const position = event.clientX - $("chart-wrap").getBoundingClientRect().left;
+  const closest = chartCoordinates.reduce((best, point, index) =>
+    Math.abs(point.x - position) < Math.abs(chartCoordinates[best].x - position) ? index : best, 0);
+  selectDay(closest);
+});
+$("chart-wrap").addEventListener("pointerleave", () => selectDay(null));
+for (const link of document.querySelectorAll(".topbar nav a")) {
+  link.addEventListener("click", () => {
+    document.querySelectorAll(".topbar nav a").forEach((item) => item.classList.toggle("active", item === link));
+  });
+}
+
+new ResizeObserver(renderMap).observe(viewport);
+new ResizeObserver(drawChart).observe($("chart-wrap"));
+resetMap();
+
+async function start() {
+  try {
+    const config = await getJSON("/api/config");
+    state.places = config.places;
+    if (pages) {
+      state.place = config.places[0];
+      $("place-input").value = state.place.name;
+      $("place-input").title = "Suche in den erfassten Gebieten";
+      document.querySelectorAll("[data-pages]").forEach((item) => { item.hidden = false; });
+      $("refresh").title = "Letzte Veröffentlichung neu laden";
+      $("refresh").setAttribute("aria-label", "Letzte Veröffentlichung neu laden");
+      updateRadii();
+      resetMap();
+      loadEv();
+    } else {
+      setMode(config.mode);
+      state.pollSeconds = config.pollSeconds;
+    }
+  } catch {
+    status("Verbindung zum Preisserver fehlgeschlagen.");
+  }
+  loadArea({reset: true});
+  if (pages) return;
+  setInterval(() => {
+    if (state.watching && document.visibilityState === "visible" && !state.loading) loadArea();
+  }, state.pollSeconds * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (state.watching && document.visibilityState === "visible" && !state.loading &&
+      (!state.data || Date.now() / 1000 - state.data.updated >= state.pollSeconds)) loadArea();
+  });
+}
+start();
