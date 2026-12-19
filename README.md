@@ -6,19 +6,23 @@ Tankstellenpreise, Preisänderungen, eine lokale 7-Tage-Prognose und E-Ladestati
 
 1. In **Settings → Pages → Build and deployment → Source** den Eintrag **GitHub Actions** wählen.
 2. In **Settings → Secrets and variables → Actions** das Repository-Secret **`TANKERKOENIG_API_KEY`** mit dem persönlichen Schlüssel von [Tankerkönig](https://onboarding.tankerkoenig.de/) anlegen.
-3. Unter **Actions → SpritRadar Pages → Run workflow** den ersten Abruf starten. Die Seite wird auch bei Änderungen auf `main` sowie nach den geplanten Abrufen gebaut.
+3. Unter **Actions → SpritRadar Pages → Run workflow** den ersten Preisabruf starten. Änderungen auf `main` veröffentlichen die vorhandenen Preismessungen. Sie lösen keinen Tankerkönig-Abruf aus.
 
-Der Schlüssel wird nur an den Sammelprozess im Workflow übergeben. Er gelangt weder in die Webseite noch in das Messarchiv. Ohne Schlüssel oder erste erfolgreiche Abfrage zeigt das betroffene Gebiet beschriftete Beispielpreise. Nach einem fehlerhaften Abruf bleiben die letzten erfolgreichen Messungen mit Zeitstempel sichtbar.
+Verwende einen eigenen persönlichen API-Schlüssel. GitHub gibt ihn nur an den Schritt für den Preisabruf weiter. Er gelangt weder in die Webseite noch in das Messarchiv oder die Logs. Ohne Schlüssel oder erste erfolgreiche Abfrage zeigt das betroffene Gebiet beschriftete Beispielpreise. Nach einem fehlerhaften Abruf bleiben die letzten erfolgreichen Messungen mit Zeitstempel sichtbar.
 
-[regions.json](regions.json) bestimmt die erfassten Suchgebiete. Eingetragen sind München, Berlin, Hamburg und Bad Homburg vor der Höhe (61350) mit je maximal 10 km Radius. Innerhalb des veröffentlichten Gebiets lässt sich der Radius auf der Seite eingrenzen. Bei GitHub Pages können nur die konfigurierten Gebiete ausgewählt werden. Weitere Regionen erhöhen die Abrufdauer, da zwischen Anfragen an Tankerkönig mindestens 61 Sekunden liegen. Für eine großflächige oder großvolumige Erfassung müssen die Bedingungen des Datenanbieters berücksichtigt werden.
+[regions.json](regions.json) bestimmt die erfassten Suchgebiete. Eingetragen sind München, Berlin, Hamburg und Bad Homburg vor der Höhe (61350) mit je maximal 10 km Radius. Die Webseite verwendet veröffentlichte Messungen für diese Gebiete und filtert nach Radius und Kraftstoff. Eine Messung fragt alle drei Kraftstoffe zusammen ab. Zwischen Aufrufen liegen mindestens 61 Sekunden. Die Umkreissuche bleibt innerhalb des Tankerkönig-Limits von 25 km. [Tankerkönig-API und Nutzungsbedingungen](https://creativecommons.tankerkoenig.de/)
 
 Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Außerhalb der konfigurierten Gebiete kann weiterhin ein Ort manuell gewählt werden. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet. SpritRadar merkt sich die ausgewählte Stadt oder GPS-Position im lokalen Speicher des Browsers und lädt sie beim nächsten Besuch ohne neue Standortabfrage. Eine neue Auswahl ersetzt die gespeicherte Position.
 
 ## Messarchiv und Prognose
 
-Der Workflow plant **vier Abrufe pro Tag** (04:17, 10:17, 15:17, 20:17 UTC). GitHub kann geplante Läufe verzögern oder auslassen. Pro erfolgreichem Lauf werden die gemeldeten Stationen und verfügbaren Kraftstoffpreise samt UTC-Zeitpunkt als komprimierte JSON-Dateien dauerhaft im Branch **`data-history`** gespeichert. Das Archiv ist ebenso öffentlich wie das Repository. Einzelne fehlende Preise bleiben leer. Eine Preisänderung erhält die Uhrzeit der ersten Stichprobe mit dem veränderten Preis. Die letzten zwölf verfügbaren Stichproben einer Tankstelle können in ihrem Detailfenster eingesehen werden.
+Preisabrufe starten standardmäßig manuell per **Run workflow**. Tankerkönig sieht für Websites anlassbezogene Abfragen vor und rät von regelmäßigen Abrufen ohne ausdrückliche Auslösung durch Nutzer ab. Je Gebiet liegt zwischen zwei Abrufversuchen ein **rollierender Abstand von mindestens zwölf Stunden**, auch bei einem API-Fehler. Der Workflow schreibt die Abrufreservierung vor der Anfrage in den Branch **`data-history`**. Dadurch gilt der Abstand auch nach Abbruch, Wiederholung oder Neustart.
 
-Die Prognose verwendet bis zu 42 Tage beobachteter Zeitreihen und berücksichtigt für den Vergleich nur Daten aus dem aktuellen Preisregime ab 1. April 2026. Mindestens drei unterschiedliche Messstunden je Station und Tag sowie Daten für mindestens die Hälfte der aktuell bepreisten Stationen machen einen Gebietstag qualifiziert. Ab sieben qualifizierten Tagen wird ein Wochentagseffekt aus den relativen Tagesmedianen geschätzt. Bis dahin wird der letzte Median fortgeschrieben. Die modellierte Schätzspanne orientiert sich an der beobachteten Streuung. Sie ist kein statistisches Konfidenzintervall.
+Wenn Tankerkönig zeitgesteuerte Abrufe für den konkreten Einsatz zulässt, aktiviert die Actions-Variable `TANKERKOENIG_SCHEDULED_COLLECTION=true` zwei tägliche Abruffenster ab 07:17 und 19:17 UTC. Jeweils um :47 prüft ein weiterer Lauf nur, welche Gebiete inzwischen fällig sind. Die Zwölf-Stunden-Sperre hat Vorrang. GitHub kann geplante Läufe verzögern oder auslassen. Die bestehenden Ladepunkt-Läufe um 04:17, 10:17, 15:17 und 20:17 UTC nutzen die bereits archivierten Kraftstoffpreise.
+
+Jede erfolgreiche Messung wird auf `data-history` als komprimierte JSON-Datei mit UTC-Zeitpunkt gespeichert. Das Archiv ist ebenso öffentlich wie das Repository. Einzelne fehlende Preise bleiben leer. Eine Preisänderung erhält die Uhrzeit der ersten Stichprobe mit dem veränderten Preis. Die letzten zwölf verfügbaren Stichproben einer Tankstelle können in ihrem Detailfenster eingesehen werden.
+
+Die Prognose verwendet bis zu 42 Tage beobachteter Zeitreihen und berücksichtigt für den Vergleich nur Daten aus dem aktuellen Preisregime ab 1. April 2026. Mindestens zwei unterschiedliche Messstunden je Station und Tag sowie Daten für mindestens die Hälfte der aktuell bepreisten Stationen machen einen Gebietstag qualifiziert. Ab sieben qualifizierten Tagen wird ein Wochentagseffekt aus den relativen Tagesmedianen geschätzt. Bis dahin wird der letzte Median fortgeschrieben. Die modellierte Schätzspanne orientiert sich an der beobachteten Streuung. Sie ist kein statistisches Konfidenzintervall.
 
 ## E-Ladestationen
 
@@ -30,7 +34,7 @@ Auslastung ist der Anteil der gemeldeten, ladenden EVSEs (`CHARGING`) unter den 
 
 ## Lokal starten
 
-Python 3.10 oder höher genügt. Die dynamische lokale Preisübersicht unterstützt eine freie Ortssuche und speichert Stichproben in SQLite. Sie hat einen eigenen Datenbestand und zeigt weiterhin ohne Schlüssel Beispieldaten.
+Python 3.10 oder höher genügt. Die dynamische lokale Preisübersicht unterstützt eine freie Ortssuche und speichert Stichproben sowie Abrufzeitpunkte in SQLite. Sie verwendet pro Suchmittelpunkt eine für alle Radien gemeinsame Zwölf-Stunden-Zwischenspeicherung. Ohne Schlüssel zeigt sie Beispieldaten. Der lokale Server und GitHub Actions haben getrennte Abrufzustände. Betreibe den Preisabruf mit demselben Schlüssel nur an einer Stelle, damit die Limits eingehalten werden.
 
 ```sh
 python3 server.py

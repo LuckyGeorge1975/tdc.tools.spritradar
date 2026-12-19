@@ -5,6 +5,7 @@ on:
     branches: [main]
   schedule:
     - cron: '17 4,10,15,20 * * *'
+    - cron: '17,47 7,19 * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -15,6 +16,7 @@ concurrency:
 
 jobs:
   collect:
+    if: github.event_name != 'schedule' || github.event.schedule == '17 4,10,15,20 * * *' || vars.TANKERKOENIG_SCHEDULED_COLLECTION == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     permissions:
@@ -35,36 +37,28 @@ jobs:
             git archive FETCH_HEAD | tar -xf - -C "$RUNNER_TEMP/spritradar-archive"
             git rev-parse FETCH_HEAD > "$RUNNER_TEMP/spritradar-history-parent"
           fi
-      - name: Collect and build
+      - name: Collect eligible fuel measurements
+        if: github.event_name == 'workflow_dispatch' || (github.event.schedule == '17,47 7,19 * * *' && vars.TANKERKOENIG_SCHEDULED_COLLECTION == 'true')
         env:
           TANKERKOENIG_API_KEY: ${{ secrets.TANKERKOENIG_API_KEY }}
+        run: |
+          python -u publish.py --archive "$RUNNER_TEMP/spritradar-archive" --collect-fuel --checkpoint .github/scripts/persist-archive.sh
+          .github/scripts/persist-archive.sh
+      - name: Collect charging data and build
+        env:
           EV_OCPI_URL: ${{ secrets.EV_OCPI_URL || vars.EV_OCPI_URL }}
           EV_OCPI_TOKEN: ${{ secrets.EV_OCPI_TOKEN }}
-        run: |
-          python publish.py --collect --archive "$RUNNER_TEMP/spritradar-archive" --site "$RUNNER_TEMP/spritradar-site"
-      - name: Persist measurements
+          COLLECT_EV: ${{ github.event_name != 'schedule' || github.event.schedule == '17 4,10,15,20 * * *' }}
         shell: bash
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/spritradar-archive"
-          if ! find "$archive" -type f -print -quit | read -r first_file; then
-            exit 0
+          args=(--archive "$RUNNER_TEMP/spritradar-archive" --site "$RUNNER_TEMP/spritradar-site")
+          if [[ "$COLLECT_EV" == true ]]; then
+            args+=(--collect-ev)
           fi
-          export GIT_INDEX_FILE="$RUNNER_TEMP/spritradar-history-index"
-          git --work-tree="$archive" add -f -A
-          tree=$(git write-tree)
-          parent=()
-          if [[ -f "$RUNNER_TEMP/spritradar-history-parent" ]]; then
-            previous=$(cat "$RUNNER_TEMP/spritradar-history-parent")
-            if [[ "$tree" == "$(git rev-parse "$previous^{tree}")" ]]; then
-              exit 0
-            fi
-            parent=(-p "$previous")
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          commit=$(git commit-tree "$tree" "${parent[@]}" -m "Archive station observations (run $GITHUB_RUN_ID)")
-          git push origin "$commit:refs/heads/data-history"
+          python -u publish.py "${args[@]}"
+      - name: Persist measurements
+        run: .github/scripts/persist-archive.sh
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

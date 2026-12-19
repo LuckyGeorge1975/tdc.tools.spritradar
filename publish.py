@@ -9,13 +9,15 @@ import os
 import re
 import shutil
 import statistics
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
-from server import BERLIN, FUELS, ROOT, STATIC, area, read_json
+from server import (BERLIN, FUELS, REGION_INTERVAL, REQUEST_SPACING, ROOT, STATIC,
+                    TankerkoenigPaused, area, tank_stations)
 
 RADII = (2, 5, 10, 15, 25)
 REGISTER = "https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html"
@@ -86,19 +88,14 @@ def distance(region, lat, lon):
 
 
 def collect_fuel(region, key):
-    raw = read_json("https://creativecommons.tankerkoenig.de/json/list.php", {
-        "lat": region["lat"], "lng": region["lon"], "rad": region["maxRadius"],
-        "sort": "dist", "type": "all", "apikey": key,
-    })
-    if not raw.get("ok") or not isinstance(raw.get("stations"), list):
-        raise ValueError("Tankerkönig hat den Abruf abgelehnt.")
+    stations = tank_stations(region["lat"], region["lon"], region["maxRadius"], key)
     return [dict(
         id=station["id"], name=station.get("name") or "Tankstelle",
         brand=station.get("brand") or station.get("name") or "Tankstelle",
         address=" ".join(str(station.get(field) or "") for field in ("street", "houseNumber")).strip(),
         lat=station["lat"], lon=station["lng"], distance=station["dist"],
         isOpen=bool(station.get("isOpen")), **{fuel: price(station, fuel) for fuel in FUELS},
-    ) for station in raw["stations"]]
+    ) for station in stations]
 
 
 def price(station, fuel):
@@ -216,25 +213,58 @@ def ocpi_location(location):
                 evseIds=[code for _, code in evses.values() if code])
 
 
-def collect(root, regions):
-    errors = 0
+def collect_fuel_due(root, regions, checkpoint=None):
     key = os.getenv("TANKERKOENIG_API_KEY", "").strip()
-    if key:
-        tracker = root / "last-fuel-request.json"
-        previous = load(tracker)["started"] if tracker.exists() else 0
-        for region in regions:
-            delay = 61 - (time.time() - previous)
-            if delay > 0:
-                time.sleep(delay)
-            previous = time.time()
-            dump(tracker, dict(started=previous))
-            try:
-                store(root, "fuel", region["id"], collect_fuel(region, key))
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                print(f"Tankerkönig {region['id']}: Abruf fehlgeschlagen ({type(error).__name__}).")
-                errors += 1
-    else:
+    if not key:
         print("TANKERKOENIG_API_KEY fehlt; keine neuen Kraftstoffmessungen.")
+        return 0
+    tracker = root / "last-fuel-request.json"
+    state = load(tracker) if tracker.exists() else {}
+    attempts = state.setdefault("regions", {})
+    if time.time() < state.get("pausedUntil", 0):
+        print("Tankerkönig-Abrufe sind nach einer API-Ablehnung vorübergehend pausiert.")
+        return 0
+    errors = 0
+    for region in regions:
+        ident = region["id"]
+        newest = max((root / "fuel" / ident).glob("*.json.gz"), default=None)
+        last_sample = load(newest)["observed"] if newest else 0
+        if time.time() - max(attempts.get(ident, 0), last_sample) < REGION_INTERVAL:
+            print(f"Tankerkönig {ident}: innerhalb von 12 Stunden bereits abgefragt.")
+            continue
+        delay = state.get("started", 0) + REQUEST_SPACING - time.time()
+        if delay > 0:
+            time.sleep(delay)
+        # Reserve a latest start before sending the request. After a cancelled
+        # workflow, the next run sees the conservative reservation in Git.
+        start_by = time.time() + 60
+        state["started"] = attempts[ident] = start_by
+        dump(tracker, state)
+        if checkpoint:
+            subprocess.run([checkpoint], check=True)
+        started = time.time()
+        if started >= start_by:
+            print(f"Tankerkönig {ident}: Zeitfenster zur sicheren Abfrage abgelaufen.")
+            errors += 1
+            continue
+        state["started"] = attempts[ident] = started
+        try:
+            store(root, "fuel", ident, collect_fuel(region, key))
+        except TankerkoenigPaused as error:
+            state["pausedUntil"] = time.time() + error.retry_after
+            print("Tankerkönig hat den Zugang oder die Abruffrequenz abgelehnt. Weitere Abrufe werden pausiert.")
+            errors += 1
+            break
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Tankerkönig {ident}: Abruf fehlgeschlagen ({type(error).__name__}).")
+            errors += 1
+        finally:
+            dump(tracker, state)
+    return errors
+
+
+def collect_ev(root, regions):
+    errors = 0
     ev_url = os.getenv("EV_OCPI_URL", "").strip()
     if ev_url:
         try:
@@ -275,7 +305,7 @@ def region_forecast(history, stations, fuel, now):
                 samples.setdefault(day, {}).setdefault(ident, {})[snapshot["observed"]//3600] = amount-current[ident]
     qualified = {}
     for day, by_station in samples.items():
-        observations = [statistics.median(v.values()) for v in by_station.values() if len(v) >= 3]
+        observations = [statistics.median(v.values()) for v in by_station.values() if len(v) >= 2]
         if len(observations) >= max(1, math.ceil(len(current) / 2)):
             qualified[day] = statistics.median(observations)
     history_ready = len(qualified) >= 7 and baseline is not None
@@ -388,12 +418,22 @@ def build(root, destination, regions):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
-    parser.add_argument("--site", required=True, type=Path)
+    parser.add_argument("--site", type=Path)
     parser.add_argument("--collect", action="store_true")
+    parser.add_argument("--collect-fuel", action="store_true")
+    parser.add_argument("--collect-ev", action="store_true")
+    parser.add_argument("--checkpoint", type=Path)
     args = parser.parse_args()
+    if not (args.site or args.collect or args.collect_fuel or args.collect_ev):
+        parser.error("--site oder eine Abrufoption ist erforderlich")
     args.archive.mkdir(parents=True, exist_ok=True)
     regions = load_regions()
-    errors = collect(args.archive, regions) if args.collect else 0
-    build(args.archive, args.site, regions)
+    errors = 0
+    if args.collect or args.collect_fuel:
+        errors += collect_fuel_due(args.archive, regions, args.checkpoint.resolve() if args.checkpoint else None)
+    if args.collect or args.collect_ev:
+        errors += collect_ev(args.archive, regions)
+    if args.site:
+        build(args.archive, args.site, regions)
     if errors:
         print(f"::warning::{errors} Datenabruf(e) fehlgeschlagen. Vorhandene Messwerte wurden beibehalten.")

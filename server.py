@@ -13,8 +13,8 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import median
-from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -22,17 +22,21 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 BERLIN = ZoneInfo("Europe/Berlin")
 FUELS = ("e10", "e5", "diesel")
-POLL_SECONDS = 300
-CACHE_SECONDS = 60
+# Tankerkönig limits the API to one request per minute. The project reuses each
+# region's last measurement for at least 12 hours.
+REQUEST_SPACING = 61
+REGION_INTERVAL = 12 * 3600
 API_KEY = os.getenv("TANKERKOENIG_API_KEY", "").strip()
 DATABASE = os.getenv("SPRITRADAR_DB", str(ROOT / "data" / "prices.sqlite3"))
-CACHE = {}
-CACHE_LOCK = Lock()
-last_live_request = None
-
-
 class PriceRequestThrottled(Exception):
     def __init__(self, retry_after):
+        self.retry_after = retry_after
+
+
+class TankerkoenigPaused(Exception):
+    """The provider rejected the key or is restricting request frequency."""
+
+    def __init__(self, retry_after=REGION_INTERVAL):
         self.retry_after = retry_after
 
 PLACES = [
@@ -70,6 +74,26 @@ def read_json(host, query):
     request = Request(url, headers={"User-Agent": "SpritRadar/1.0", "Accept": "application/json"})
     with urlopen(request, timeout=9) as response:
         return json.load(response)
+
+
+def tank_stations(lat, lon, radius, key):
+    try:
+        result = read_json("https://creativecommons.tankerkoenig.de/json/list.php", {
+            "lat": lat, "lng": lon, "rad": radius, "sort": "dist", "type": "all", "apikey": key,
+        })
+    except HTTPError as error:
+        if error.code not in (401, 403, 429):
+            raise
+        retry = error.headers.get("Retry-After", "")
+        raise TankerkoenigPaused(max(REGION_INTERVAL, int(retry)) if retry.isdecimal() else REGION_INTERVAL) from None
+    if not result.get("ok"):
+        message = str(result.get("message", "")).casefold()
+        if any(word in message for word in ("apikey", "api-key", "api key", "gesperrt", "rate limit", "zu viele")):
+            raise TankerkoenigPaused()
+        raise ValueError("Tankerkönig meldet einen Fehler")
+    if not isinstance(result.get("stations"), list):
+        raise ValueError("Tankerkönig liefert keine Stationsliste")
+    return result["stations"]
 
 
 @lru_cache(maxsize=1)
@@ -163,6 +187,13 @@ def connect():
             PRIMARY KEY (id, fuel, hour)
         );
         CREATE INDEX IF NOT EXISTS hourly_retention ON hourly (hour);
+        CREATE TABLE IF NOT EXISTS fuel_areas (
+            lat REAL, lon REAL, attempted REAL NOT NULL, observed INTEGER, stations TEXT,
+            PRIMARY KEY (lat, lon)
+        );
+        CREATE TABLE IF NOT EXISTS fuel_request_limit (
+            id INTEGER PRIMARY KEY CHECK (id = 1), next_allowed REAL NOT NULL
+        );
     """)
     try:
         with conn:
@@ -172,49 +203,62 @@ def connect():
 
 
 def current_stations(lat, lon, radius):
-    global last_live_request
-    key = (lat, lon, radius)
-    with CACHE_LOCK:
-        now = int(time.time())
-        cached = CACHE.get(key)
-        if cached and now - cached[0] < CACHE_SECONDS:
-            return cached
-        started = time.monotonic()
-        if last_live_request is not None and started - last_live_request < CACHE_SECONDS:
-            if cached and now - cached[0] < POLL_SECONDS:
-                return cached
-            raise PriceRequestThrottled(math.ceil(CACHE_SECONDS - (started - last_live_request)))
-        last_live_request = started
-        result = read_json("https://creativecommons.tankerkoenig.de/json/list.php", {
-            "lat": lat, "lng": lon, "rad": radius, "sort": "dist", "type": "all", "apikey": API_KEY,
-        })
-        if not result.get("ok"):
-            raise ValueError("Tankerkönig meldet einen Fehler")
-        stations = result["stations"]
-        now = int(time.time())
+    observed, stations = fetch_area_stations(lat, lon)
+    return observed, [station for station in stations if station["dist"] <= radius]
+
+
+def fetch_area_stations(lat, lon):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        started = time.time()
+        cached = db.execute("SELECT attempted, observed, stations FROM fuel_areas WHERE lat=? AND lon=?",
+                            (lat, lon)).fetchone()
+        limit = db.execute("SELECT next_allowed FROM fuel_request_limit WHERE id=1").fetchone()
+        next_allowed = max(cached[0] + REGION_INTERVAL if cached else 0, limit[0] if limit else 0)
+        if started < next_allowed:
+            if cached and cached[1] is not None:
+                return cached[1], json.loads(cached[2])
+            raise PriceRequestThrottled(math.ceil(next_allowed - started))
+        db.execute("""INSERT INTO fuel_areas (lat, lon, attempted) VALUES (?, ?, ?)
+                      ON CONFLICT(lat, lon) DO UPDATE SET attempted=excluded.attempted""", (lat, lon, started))
+        db.execute("INSERT OR REPLACE INTO fuel_request_limit VALUES (1, ?)", (started + REQUEST_SPACING,))
+    try:
+        # A single query covers every radius offered for this search centre.
+        stations = tank_stations(lat, lon, 25, API_KEY)
+    except TankerkoenigPaused as error:
         with connect() as db:
-            db.execute("DELETE FROM hourly WHERE hour < ?", (now - 29 * 86400,))
-            for station in stations:
-                if not station.get("isOpen"):
+            db.execute("UPDATE fuel_request_limit SET next_allowed=MAX(next_allowed, ?) WHERE id=1",
+                       (time.time() + error.retry_after,))
+        if cached and cached[1] is not None:
+            return cached[1], json.loads(cached[2])
+        raise PriceRequestThrottled(error.retry_after) from None
+    except (OSError, ValueError):
+        if cached and cached[1] is not None:
+            return cached[1], json.loads(cached[2])
+        raise
+    now = int(time.time())
+    with connect() as db:
+        db.execute("UPDATE fuel_areas SET observed=?, stations=? WHERE lat=? AND lon=?",
+                   (now, json.dumps(stations), lat, lon))
+        db.execute("DELETE FROM hourly WHERE hour < ?", (now - 29 * 86400,))
+        for station in stations:
+            if not station.get("isOpen"):
+                continue
+            for fuel in FUELS:
+                price = station.get(fuel)
+                if type(price) not in (int, float) or price <= 0:
                     continue
-                for fuel in FUELS:
-                    price = station.get(fuel)
-                    if type(price) not in (int, float) or price <= 0:
-                        continue
-                    ident = station["id"]
-                    last = db.execute("SELECT price, delta, changed FROM latest WHERE id=? AND fuel=?",
-                                      (ident, fuel)).fetchone()
-                    delta, changed = (last[1], last[2]) if last else (None, None)
-                    if last and price != last[0]:
-                        delta, changed = round(price - last[0], 3), now
-                    db.execute("INSERT OR REPLACE INTO latest VALUES (?, ?, ?, ?, ?, ?)",
-                               (ident, fuel, price, now, delta, changed))
-                    db.execute("INSERT OR REPLACE INTO hourly VALUES (?, ?, ?, ?)",
-                               (ident, fuel, now - now % 3600, price))
-        if len(CACHE) >= 128:
-            CACHE.pop(next(iter(CACHE)))
-        CACHE[key] = now, stations
-        return CACHE[key]
+                ident = station["id"]
+                last = db.execute("SELECT price, delta, changed FROM latest WHERE id=? AND fuel=?",
+                                  (ident, fuel)).fetchone()
+                delta, changed = (last[1], last[2]) if last else (None, None)
+                if last and price != last[0]:
+                    delta, changed = round(price - last[0], 3), now
+                db.execute("INSERT OR REPLACE INTO latest VALUES (?, ?, ?, ?, ?, ?)",
+                           (ident, fuel, price, now, delta, changed))
+                db.execute("INSERT OR REPLACE INTO hourly VALUES (?, ?, ?, ?)",
+                           (ident, fuel, now - now % 3600, price))
+    return now, stations
 
 
 def live_stations(rows, fuel, now):
@@ -255,8 +299,7 @@ def forecast(stations, fuel, now, demo):
                     if day < today:
                         by_day.setdefault(day, []).append(price)
                 for day, samples in by_day.items():
-                    # Require multiple readings for a station-day to contribute.
-                    if len(samples) >= 3:
+                    if len(samples) >= 2:
                         daily.setdefault(day, []).append(median(samples) - station["price"])
     variations = []
     for day, samples in sorted(daily.items()):
@@ -322,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         params = parse_qs(request.query)
         if request.path == "/api/config":
-            self.send_json(dict(mode="live" if API_KEY else "demo", pollSeconds=POLL_SECONDS, places=PLACES))
+            self.send_json(dict(mode="live" if API_KEY else "demo", places=PLACES))
         elif request.path == "/api/places":
             try:
                 self.send_json(dict(places=find_places(params.get("q", [""])[0].strip()[:100])))
@@ -332,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.send_json(area(params, not API_KEY))
             except PriceRequestThrottled as error:
-                self.send_json(dict(error="Tankerkönig begrenzt Preisabfragen auf eine pro Minute.",
+                self.send_json(dict(error="Ein neuer Preisabruf ist aufgrund des Abruflimits noch nicht möglich.",
                                     retryAfter=error.retry_after), 429)
             except (OSError, ValueError, KeyError, sqlite3.Error):
                 self.send_json(dict(error="Die Preise konnten nicht geladen werden. Bitte erneut versuchen."), 502)

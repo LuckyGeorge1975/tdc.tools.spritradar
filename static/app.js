@@ -17,12 +17,12 @@ const locationStorageKey = "spritradar.location.v1";
 const state = {
   place: {name: "München", region: "Bayern", lat: 48.1374, lon: 11.5755},
   radius: 5, fuel: "e10", sort: "price", data: null, places: [],
-  mode: null, selectedDay: null, loading: false, watching: false, pollSeconds: 300,
+  mode: null, selectedDay: null, loading: false,
   ev: null, evLimit: 6, gps: null, gpsRestored: false,
 };
 const viewport = $("map-viewport");
 const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
-let areaRequest, placeRequest, placeTimer, retryTimer, evRequest;
+let areaRequest, placeRequest, placeTimer, evRequest;
 let gpsRequest = 0;
 let chartCoordinates = [];
 
@@ -80,8 +80,7 @@ function renderAreaLabels() {
 function setMode(mode) {
   state.mode = mode;
   $("mode").classList.toggle("live", mode === "live" || mode === "snapshot");
-  $("mode-text").textContent = mode === "snapshot" ? "Messwerte" : mode === "live"
-    ? (state.watching ? "Beobachtung aktiv" : "Livepreise") : "Demo-Modus";
+  $("mode-text").textContent = mode === "snapshot" || mode === "live" ? "Messwerte" : "Demo-Modus";
   $("source-note").innerHTML = (mode === "live" || mode === "snapshot")
     ? 'Preisdaten: <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Tankerkönig</a> · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>'
     : "Demo-Modus · Preise und Änderungen sind Beispiele";
@@ -89,7 +88,6 @@ function setMode(mode) {
 
 async function loadArea({reset = false} = {}) {
   areaRequest?.abort();
-  clearTimeout(retryTimer);
   const controller = new AbortController();
   areaRequest = controller;
   state.loading = true;
@@ -111,8 +109,8 @@ async function loadArea({reset = false} = {}) {
   } catch (error) {
     if (controller.signal.aborted) return;
     if (error.retryAfter) {
-      status(`${error.message} Die Abfrage wird in ${error.retryAfter} Sekunden wiederholt.`);
-      retryTimer = setTimeout(() => loadArea(), error.retryAfter * 1000 + 100);
+      const next = measurementDate.format(Date.now() + error.retryAfter * 1000);
+      status(`${error.message} Erneut abrufbar ab ${next} Uhr.`);
     } else {
       status(state.data ? "Aktualisierung fehlgeschlagen. Die zuletzt geladenen Preise bleiben sichtbar." : error.message);
     }
@@ -175,11 +173,10 @@ function renderData() {
   const stations = sortedStations();
   const best = lowestPrice(stations);
   renderAreaLabels();
-  $("updated").textContent = state.data ? pages
-    ? measurementDate.format(state.data.updated * 1000) : `${clock.format(state.data.updated * 1000)} Uhr` : "–";
-  $("freshness-label").textContent = pages ? "Letzte Messung" : "Zuletzt aktualisiert";
-  if (state.mode === "snapshot" && state.data && Date.now() / 1000 - state.data.updated > 8 * 3600 && $("message").hidden) {
-    status("Die letzte Preismessung liegt mehr als acht Stunden zurück.");
+  $("updated").textContent = state.data ? measurementDate.format(state.data.updated * 1000) : "–";
+  if ((state.mode === "snapshot" || state.mode === "live") && state.data &&
+      Date.now() / 1000 - state.data.updated >= 12 * 3600 && $("message").hidden) {
+    status("Die letzte Preismessung liegt mindestens zwölf Stunden zurück.");
   }
   $("map-count").textContent = state.data
     ? `${stations.length} ${stations.length === 1 ? "Tankstelle" : "Tankstellen"} im Umkreis von ${state.radius} km`
@@ -702,7 +699,7 @@ function chargingDetails(station) {
 function showSource() {
   if (pages) {
     const text = state.mode === "snapshot"
-      ? "Die Preise stammen aus den letzten geplanten Messungen über Tankerkönig. Pro Tag sind vier Abrufe je Gebiet eingeplant."
+      ? "Die Preise stammen aus der letzten veröffentlichten Tankerkönig-Messung. Je Gebiet werden höchstens alle zwölf Stunden neue Preise abgerufen."
       : "Bis zur ersten erfolgreichen Tankerkönig-Abfrage zeigt das Suchgebiet Beispieldaten. Diese werden im Archiv nicht gespeichert.";
     showDialog("Daten und Aktualisierung", `<div class="dialog-copy"><p>${text}</p>
       <p>Die Uhrzeit einer Preisänderung gibt an, wann der neue Preis zuerst gemessen wurde.</p></div>`);
@@ -714,15 +711,8 @@ function showSource() {
       <a class="directions" href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Zu Tankerkönig ${icon("arrow_forward")}</a></div>`);
     return;
   }
-  showDialog("Livepreise und Aktualisierung", `<div class="dialog-copy">
-    <p>Die Preise kommen von Tankerkönig. Du kannst sie manuell aktualisieren oder das gewählte Gebiet bei sichtbarer Seite alle ${state.pollSeconds / 60} Minuten beobachten.</p>
-    <button class="watch-button" type="button" id="watch-toggle">${state.watching ? "Beobachtung beenden" : "Beobachtung starten"}</button></div>`);
-  $("watch-toggle").addEventListener("click", () => {
-    state.watching = !state.watching;
-    setMode("live");
-    $("dialog").close();
-    if (state.watching) loadArea();
-  });
+  showDialog("Preismessungen und Aktualisierung", `<div class="dialog-copy">
+    <p>Die Preise kommen von Tankerkönig. Pro Suchort wird frühestens nach zwölf Stunden erneut abgefragt. Bis dahin zeigt SpritRadar die letzte Messung.</p></div>`);
 }
 
 $("place-form").addEventListener("submit", (event) => {
@@ -878,7 +868,6 @@ async function start() {
       $("refresh").setAttribute("aria-label", "Letzte Veröffentlichung neu laden");
     } else {
       setMode(config.mode);
-      state.pollSeconds = config.pollSeconds;
     }
     const initial = savedPlace() ?? {place: pages ? config.places[0] : state.place};
     setPlace(initial.place, initial.gps, Boolean(initial.gps));
@@ -888,13 +877,5 @@ async function start() {
     status("Verbindung zum Preisserver fehlgeschlagen.");
   }
   loadArea({reset: true});
-  if (pages) return;
-  setInterval(() => {
-    if (state.watching && document.visibilityState === "visible" && !state.loading) loadArea();
-  }, state.pollSeconds * 1000);
-  document.addEventListener("visibilitychange", () => {
-    if (state.watching && document.visibilityState === "visible" && !state.loading &&
-      (!state.data || Date.now() / 1000 - state.data.updated >= state.pollSeconds)) loadArea();
-  });
 }
 start();
