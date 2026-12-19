@@ -169,11 +169,10 @@ function renderAreaLabels() {
   const {name, region} = state.place;
   const place = region && name !== region ? `${name}, ${region}` : name;
   const display = state.gps && name !== "Mein Standort" ? `Mein Standort · ${place}` : place;
-  $("area-label").textContent = display;
   $("map-area").textContent = state.gps ? "Mein Standort" : name;
   $("map-area").title = name;
   $("station-subtitle").textContent = `${fuelNames[state.fuel]} · Preis pro Liter`;
-  $("chart-title").textContent = fuelNames[state.fuel];
+  $("chart-title").textContent = `${fuelNames[state.fuel]} · € / l`;
   $("fuel-context").textContent = `${display} · ${state.radius} km · ${fuelNames[state.fuel]}`;
   if (pages) {
     const label = remotePostcode() ? "Tankstellenpreise für diese PLZ abrufen" : "Letzte Veröffentlichung neu laden";
@@ -193,17 +192,16 @@ function remotePostcode() {
 function setMode(mode) {
   state.mode = mode;
   renderMode();
-  $("source-note").innerHTML = (mode === "live" || mode === "snapshot")
-    ? 'Preisdaten: <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Tankerkönig</a> · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>'
-    : mode === "demo" ? "Demo-Modus · Preise und Änderungen sind Beispiele" : "Tankerkönig-Preise nach veröffentlichtem Messgebiet";
 }
 
 function renderMode() {
   const charging = state.view === "laden";
   const measured = charging ? Boolean(state.ev?.hasFeed) : state.mode === "live" || state.mode === "snapshot";
   $("mode").classList.toggle("live", measured);
-  $("mode-text").textContent = charging ? "Ladedaten" : measured ? "Messwerte" : state.mode === "demo" ? "Demo-Modus"
+  const label = charging ? "Ladedaten" : measured ? "Messwerte" : state.mode === "demo" ? "Beispieldaten"
     : state.mode === "unavailable" ? "Keine Messwerte" : "Datenquelle …";
+  $("mode-text").textContent = label;
+  $("mode").setAttribute("aria-label", `${label} – Quellen und Aktualisierung`);
 }
 
 async function loadArea({reset = false, requestPrices = false} = {}) {
@@ -313,8 +311,8 @@ function renderData() {
     status("Die letzte Preismessung liegt mindestens zwölf Stunden zurück.");
   }
   $("map-count").textContent = state.data
-    ? `${stations.length} ${stations.length === 1 ? "Tankstelle" : "Tankstellen"} im Umkreis von ${state.radius} km`
-    : state.loading ? "Tankstellen werden geladen" : "Keine Preisdaten verfügbar";
+    ? `${stations.length} ${stations.length === 1 ? "Tankstelle" : "Tankstellen"} · ${state.radius} km`
+    : "";
   $("station-list").innerHTML = stations.length ? stations.slice(0, 4).map((s) => stationRow(s, best)).join("")
     : `<div class="empty">${state.loading ? "Preise werden geladen …" : state.data
       ? "Keine Tankstellen in diesem Umkreis." : "Keine Preisdaten verfügbar."}</div>`;
@@ -637,23 +635,21 @@ function renderForecast() {
   const best = valid.reduce((lowest, point) => lowest && lowest.price <= point.price ? lowest : point, null);
   const distinct = best && valid.some((p) => p.price !== best.price);
   const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose"
-    : forecast?.mode === "baseline" ? "Fortschreibung des letzten Messwerts" : "Geschätzter Preisverlauf";
-  $("forecast-subtitle").textContent = pages && state.gps
-    ? `${forecastLabel} · Gebiet ${state.place.name} (${state.place.maxRadius} km)`
-    : forecast?.mode === "demo" ? forecastLabel : `${forecastLabel} im Suchgebiet`;
+    : forecast?.mode === "baseline" ? "Letzter Median fortgeschrieben" : "";
+  const forecastArea = pages && state.gps && valid.length ? `${state.place.name} · ${state.place.maxRadius} km` : "";
+  const subtitle = [forecastLabel, forecastArea].filter(Boolean).join(" · ");
+  $("forecast-subtitle").textContent = subtitle;
+  $("forecast-subtitle").hidden = !subtitle;
   $("range-key").hidden = !valid.some((p) => p.low !== null);
   $("chart-empty").hidden = Boolean(valid.length);
   $("chart-empty").textContent = state.loading ? "Prognose wird geladen …" : "Für diese Auswahl sind keine Preise verfügbar.";
-  const cardLabel = state.view === "tanken" ? "Niedrigster erwarteter Preis · 7 Tage"
-    : distinct ? "Günstigster Prognosetag" : "Prognosebasis";
+  const cardLabel = distinct ? "Niedrigster erwarteter Preis" : "Prognosebasis";
+  const cardDetail = distinct ? `${dayName.format(localDate(best))}, ${dateLabel.format(localDate(best))}`
+    : forecast?.mode === "baseline" ? "Letzter gemessener Median" : "Gleicher Schätzwert für alle Tage";
   $("best-day").innerHTML = best ? `<div class="best-label">${icon("show_chart")}${cardLabel}</div>
-    <div class="best-date">${distinct ? `${dayName.format(localDate(best))}, ${dateLabel.format(localDate(best))}` : "Letzter gemessener Median"}</div>
-    <strong class="best-price">${precise.format(best.price)} <small>€ / l</small></strong>
-    <p>${distinct ? `Niedrigster geschätzter ${fuelNames[state.fuel]}-Preis der kommenden sieben Tage.`
-      : forecast.mode === "history" ? "Die geschätzten Tagespreise liegen auf demselben Niveau."
-        : "Der letzte gemessene Median wird für alle sieben Tage fortgeschrieben."}</p>`
-    : `<div class="best-label">${icon("show_chart")}${state.view === "tanken" ? cardLabel : "Ausblick"}</div><div class="best-date">${state.loading ? "Prognose lädt …" : "Keine Prognose verfügbar"}</div>
-    <p>Die Prognose benötigt verfügbare Preise im gewählten Gebiet.</p>`;
+    <div class="best-date">${cardDetail}</div>
+    <strong class="best-price">${precise.format(best.price)} <small>€ / l</small></strong>`
+    : `<div class="best-label">${icon("show_chart")}7-Tage-Prognose</div><div class="best-date">${state.loading ? "Lädt …" : "Keine Prognose verfügbar"}</div>`;
   $("chart-dates").innerHTML = points.map((point, index) => {
     const date = localDate(point);
     const range = point.low === null ? "" : `, Spanne ${precise.format(point.low)} bis ${precise.format(point.high)} Euro`;
@@ -759,13 +755,13 @@ function selectDay(index) {
 function showMethod() {
   const forecast = state.data?.forecast;
   const mode = forecast?.mode;
-  const description = mode === "demo" ? "Die Beispieldaten zeigen, wie ein siebentägiger Verlauf aussehen kann. Die angezeigten Preise und Preisänderungen sind illustrativ."
-    : mode === "history" ? `Die Schätzung kombiniert den letzten Median im Suchgebiet mit Wochentagsmustern aus ${forecast.historyDays} qualifizierten Messtagen. Die Schätzspanne orientiert sich an den beobachteten Abweichungen.`
-    : pages ? "SpritRadar schreibt den letzten gemessenen Median fort. Wochentagsmuster fließen erst ein, wenn sie sich im Vergleich mit früheren Messungen bewähren."
+  const description = mode === "demo" ? "Preise, Änderungen und Prognose sind Beispieldaten."
+    : mode === "history" ? `Letzter Median und Wochentagsmuster aus ${forecast.historyDays} Messtagen. Die Schätzspanne beruht auf beobachteten Abweichungen.`
+    : pages ? "Der letzte Median gilt für alle sieben Tage. Wochentagsmuster fließen ein, sobald sie bei früheren Messungen genauer waren."
     : "Der zuletzt gemessene Median wird für alle sieben Tage fortgeschrieben.";
   showDialog("So entsteht die Prognose", `<div class="dialog-copy"><p>${description}</p>
     ${forecast?.importedDays ? '<p class="dialog-note">Ein Teil der täglichen Preisstände wurde aus historischen Preisänderungen rekonstruiert. <a href="https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data" target="_blank" rel="noopener">Tankerkönig-Historienarchiv</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a></p>' : ''}
-    <p class="dialog-note">Ein Preiswechsel wird beim Abruf erfasst. Der angezeigte Zeitpunkt kann von der tatsächlichen Umstellungszeit an der Tankstelle abweichen.</p></div>`);
+    <p class="dialog-note">Preisänderungen tragen den Zeitpunkt der ersten Messung mit dem neuen Preis.</p></div>`);
 }
 
 async function loadEv() {
@@ -822,7 +818,7 @@ function powerMatches(powers) {
 function renderChargingDashboard(stations) {
   const {provider, minimumPower, maximumOccupancy} = state.preferences;
   const context = [
-    state.gps ? `Mein Standort · ${state.place.name}` : state.place.name,
+    state.gps ? "Mein Standort" : state.place.name,
     `${state.radius} km`, powerLabels[state.power], provider,
     minimumPower ? `ab ${cents.format(minimumPower)} kW` : "",
     maximumOccupancy < 100 ? `bis ${cents.format(maximumOccupancy)} % belegt` : "",
@@ -845,15 +841,14 @@ function renderChargingDashboard(stations) {
       station.occupied / known <= maximumOccupancy / 100 &&
       now - station.sampled <= evSnapshotMaxAge && powerMatches(station.freePowersKw);
   }).sort((a, b) => a.distance - b.distance);
-  const feedNote = !pages ? "Ladedaten sind in der veröffentlichten Fassung verfügbar."
-    : state.evError ? "Ladedaten konnten nicht geladen werden."
-    : !state.ev ? "Ladedaten werden geladen …" : !state.ev.hasFeed ? "Für dieses Gebiet liegen keine Belegungsdaten vor."
-    : "Keine passende Station mit einer ausreichend neuen Messung.";
+  const feedNote = !pages ? "Ladedaten nur auf GitHub Pages"
+    : state.evError ? "Ladedaten konnten nicht geladen werden"
+    : !state.ev ? "Lädt …" : !state.ev.hasFeed ? "Belegung unbekannt"
+    : "Keine freie Station bestätigt";
   [$("nearby-charge"), $("second-charge")].forEach((card, index) => {
     const station = free[index];
     if (!station) {
-      const note = index && free.length === 1 ? "Nur eine passende Station mit bestätigter Verfügbarkeit." : feedNote;
-      card.innerHTML = `<p class="metric-empty">${index ? "Keine zweite Station" : "Keine freie Station bestätigt"}</p><p class="metric-meta">${note}</p>`;
+      card.innerHTML = `<p class="metric-empty">${index ? "–" : feedNote}</p>`;
       return;
     }
     const matchingFree = (station.freePowersKw || []).filter((power) => powerMatches([power])).length;
@@ -869,10 +864,8 @@ function renderChargingDashboard(stations) {
   $("charging-time-result").innerHTML = best
     ? `<strong class="metric-value">${slotLabel(best.slot)}</strong><p class="metric-meta">
       ${escapeHtml(best.station.name)} · Ø ${Math.round(best.slot.utilization * 100)} % belegt · ${best.slot.days} Messtage</p>
-      <p class="metric-meta">Vergleich der erfassten Zeitfenster anhand der Stationsbelegung.</p>
       <button class="metric-detail" type="button" data-charging="${escapeHtml(best.station.id)}">Ladeprofil ${icon("arrow_forward")}</button>`
-    : `<p class="metric-empty">Noch kein belastbares Ladezeitfenster</p><p class="metric-meta">${state.ev?.hasFeed
-      ? "Für passende Stationen fehlen vergleichbare Messungen." : feedNote}</p>`;
+    : `<p class="metric-empty">${state.ev?.hasFeed ? "Zu wenige Messungen" : "–"}</p>`;
 }
 
 function renderEv() {
@@ -880,18 +873,14 @@ function renderEv() {
   const nearby = data ? stationsInRadius(data.stations) : [];
   renderChargingDashboard(nearby);
   if (state.view === "laden") renderMode();
-  $("charging-subtitle").textContent = `${state.gps ? "Mein Standort" : state.place.name} · ${state.radius} km Umkreis`;
+  $("charging-subtitle").textContent = `${state.gps ? "Mein Standort" : state.place.name} · ${state.radius} km`;
   $("charging-list").replaceChildren();
   $("ev-more").hidden = true;
+  $("charging-status").hidden = Boolean(data);
   if (!data) {
     $("charging-status").textContent = state.evError ? "Die Ladedaten konnten nicht geladen werden." : "Die Ladepunkte werden geladen.";
     return;
   }
-  const source = '<a href="https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html" target="_blank" rel="noopener">Bundesnetzagentur</a>';
-  const description = data.hasFeed
-    ? `Belegungsstatus aus geplanten Stichproben · Standortdaten: ${source} und Betreiberfeed.`
-    : `Standortdaten: ${source}. In diesem Gebiet sind noch keine Belegungsdaten verknüpft.`;
-  $("charging-status").innerHTML = description;
   const measured = $("ev-only-measured").checked;
   const stations = nearby.filter((station) => !measured || station.source !== "register");
   if (state.gps) stations.sort((a, b) => (a.source === "register") - (b.source === "register") || a.distance - b.distance);
@@ -905,10 +894,10 @@ function renderEv() {
       <span class="ev-row-text">${escapeHtml(station.address)} · ${station.total} Ladepunkte${station.powersKw?.length ? ` · bis ${cents.format(Math.max(...station.powersKw))} kW` : ""}</span>
       <span class="ev-row-text">${station.source !== "register" ? `${evOccupancy(station)} · ${measurementDate.format(station.sampled * 1000)}`
         : "Belegung unbekannt"}</span>
-      ${station.best ? `<span class="ev-best">Geringste beobachtete Auslastung · ${slotLabel(station.best)}</span>` : ""}
+      ${station.best ? `<span class="ev-best">Geringste Belegung · ${slotLabel(station.best)}</span>` : ""}
     </button>`).join("");
   $("ev-more").hidden = stations.length <= state.evLimit;
-  $("ev-more").textContent = `Weitere Ladestationen anzeigen (${stations.length - state.evLimit})`;
+  $("ev-more").textContent = `Weitere Ladestationen (${stations.length - state.evLimit})`;
 }
 
 function chargingDetails(station) {
@@ -930,35 +919,28 @@ function chargingDetails(station) {
 }
 
 function showSource() {
-  if (state.view === "laden") {
-    showDialog("Ladedaten und Aktualisierung", `<div class="dialog-copy">
-      <p>Die Standorte stammen aus dem Ladesäulenregister der Bundesnetzagentur. Für Standorte mit angeschlossenem Betreiberfeed zeigt SpritRadar den Stand der letzten veröffentlichten Belegungsmessung.</p>
-      <p>Als frei werden nur Stationen mit bestätigter Verfügbarkeit und einer Stichprobe aus den letzten neun Stunden angezeigt.</p></div>`);
-    return;
-  }
-  if (pages) {
-    if (state.mode === "unavailable") {
-      showDialog("Tankstellenpreise für weitere Gebiete", `<div class="dialog-copy">
-        <p>Für dieses Gebiet liegt noch keine veröffentlichte Preismessung vor. Die Ladepunktkarte und Ortssuche funktionieren deutschlandweit.</p>
-        <p>Mit Schreibzugriff auf das Repository kannst du unter „Run workflow“ eine deutsche PLZ für den Preisabruf angeben.</p>
-        <a class="directions" href="https://github.com/LuckyGeorge1975/tdc.tools.spritradar/actions/workflows/pages.yml" target="_blank" rel="noopener">Preisabruf auf GitHub ${icon("arrow_forward")}</a></div>`);
-      return;
-    }
-    const text = state.mode === "snapshot"
-      ? "Die Preise stammen aus der letzten veröffentlichten Tankerkönig-Messung. Je Gebiet werden höchstens alle zwölf Stunden neue Preise abgerufen."
-      : "Bis zur ersten erfolgreichen Tankerkönig-Abfrage zeigt das Suchgebiet Beispieldaten. Diese werden im Archiv nicht gespeichert.";
-    showDialog("Daten und Aktualisierung", `<div class="dialog-copy"><p>${text}</p>
-      <p>Die Uhrzeit einer Preisänderung gibt an, wann der neue Preis zuerst gemessen wurde.</p></div>`);
-    return;
-  }
-  if (state.mode !== "live") {
-    showDialog("Demo-Modus", `<div class="dialog-copy">
-      <p>Tankstellenpreise, Änderungen und Prognose sind Beispieldaten. Für Livepreise muss ein eigener Tankerkönig-API-Schlüssel auf dem Server hinterlegt sein.</p>
-      <a class="directions" href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Zu Tankerkönig ${icon("arrow_forward")}</a></div>`);
-    return;
-  }
-  showDialog("Preismessungen und Aktualisierung", `<div class="dialog-copy">
-    <p>Die Preise kommen von Tankerkönig. Pro Suchort wird frühestens nach zwölf Stunden erneut abgefragt. Bis dahin zeigt SpritRadar die letzte Messung.</p></div>`);
+  const ccBy = '<a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>';
+  const note = state.view === "laden" ? "Freie Ladepunkte werden anhand der letzten bestätigten Messung angezeigt, maximal neun Stunden alt."
+    : state.mode === "demo" ? "Für dieses Gebiet werden Beispieldaten angezeigt."
+    : state.mode === "unavailable" ? "Für dieses Gebiet wurden noch keine Preise veröffentlicht."
+    : "Preisabruf auf Anforderung, frühestens nach zwölf Stunden pro Gebiet.";
+  const archiveSource = state.data?.forecast.importedDays
+    ? '<li>Preishistorie: <a href="https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data" target="_blank" rel="noopener">Tankerkönig-Archiv</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a></li>' : "";
+  const enbwSource = state.ev?.stations.some((station) => station.source === "enbw")
+    ? `<li>Belegung: <a href="https://mobilithek.info/offers/907575401287241728" target="_blank" rel="noopener">EnBW mobility+ / Mobilithek</a> · ${ccBy}</li>` : "";
+  showDialog("Quellen und Lizenzen", `<div class="dialog-copy">
+    <ul class="data-sources source-links">
+      <li>Tankpreise: <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Tankerkönig</a> · ${ccBy}</li>
+      ${archiveSource}
+      <li>Ladestandorte: <a href="https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html" target="_blank" rel="noopener">Bundesnetzagentur.de</a> · ${ccBy}</li>
+      ${enbwSource}
+      <li>Orte und PLZ: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a> · ${ccBy}${pages ? "" : ' · <a href="https://open-meteo.com/en/docs/geocoding-api" target="_blank" rel="noopener">Open-Meteo</a>'}</li>
+      <li>Karte: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende · ODbL</a></li>
+    </ul>
+    <p class="dialog-source-note">${note}</p>
+    ${pages && state.view !== "laden" && state.mode === "unavailable"
+      ? `<a class="directions" href="https://github.com/LuckyGeorge1975/tdc.tools.spritradar/actions/workflows/pages.yml" target="_blank" rel="noopener">Preisabruf auf GitHub ${icon("arrow_forward")}</a>` : ""}
+    </div>`);
 }
 
 function viewFromHash() {
@@ -1172,6 +1154,7 @@ $("ev-more").addEventListener("click", () => {
   renderEv();
 });
 $("mode").addEventListener("click", showSource);
+$("open-sources").addEventListener("click", showSource);
 $("zoom-in").addEventListener("click", () => changeZoom(1));
 $("zoom-out").addEventListener("click", () => changeZoom(-1));
 $("map-reset").addEventListener("click", resetMap);

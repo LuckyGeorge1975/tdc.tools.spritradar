@@ -32,11 +32,10 @@ h1,h2,h3,p{margin:0}
 .status-dot{width:7px;height:7px;border-radius:50%;background:#e8c976}
 .mode.live .status-dot{background:var(--lime)}
 .wrap{padding-top:30px}
-.intro{display:flex;justify-content:space-between;align-items:flex-end;gap:22px;margin-bottom:24px}
-.eyebrow{display:flex;align-items:center;gap:5px;color:#50623a;font-size:11px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;margin-bottom:5px}
-.eyebrow .icon{font-size:17px}
-h1{font-size:clamp(35px,4vw,54px);line-height:1.13;font-weight:800;letter-spacing:-.061em}
-.intro p{margin-top:8px;color:var(--muted);font-size:14px}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.overview-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+.charging-jump{display:inline-flex;align-items:center;gap:4px;color:var(--green);font-size:12px;font-weight:800}
+.charging-jump .icon{font-size:14px}
 .freshness{display:flex;align-items:center;gap:13px;padding:7px 8px 7px 13px;border:1px solid var(--line);border-radius:11px;background:#fff;white-space:nowrap;box-shadow:var(--shadow)}
 .freshness small,.freshness strong{display:block}
 .freshness small{font-size:10px;font-weight:700;color:var(--muted)}
@@ -148,14 +147,11 @@ h2{font-size:19px;font-weight:800;letter-spacing:-.034em;line-height:1.18}
 .best-date{font-size:20px;font-weight:800;margin-top:8px;letter-spacing:-.035em}
 .best-price{display:block;color:var(--lime);font-size:38px;letter-spacing:-.055em;font-weight:800;line-height:1.2;margin:5px 0 10px}
 .best-price small{font-size:14px;letter-spacing:0}
-.best-day p{max-width:26ch;color:#d3dec9;font-size:11px}
 .chart-panel{padding:12px 15px 9px}
 .chart-head{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
 .chart-head h3{font-size:13px;font-weight:800}
-.chart-head p{font-size:10px;color:var(--muted)}
 .chart-key{display:flex;gap:11px;font-size:10px;color:#59654e;padding-top:4px}
-.chart-key i{width:12px;height:2px;background:#608236;border-radius:2px}
-.chart-key span+span i{height:8px;background:#eaf1dd}
+.chart-key i{width:12px;height:8px;background:#eaf1dd;border-radius:2px}
 .chart-body{height:131px;position:relative}
 .chart-body canvas{display:block;width:100%;height:100%}
 .chart-body .empty{position:absolute;inset:0;display:grid;place-items:center}
@@ -164,8 +160,11 @@ h2{font-size:19px;font-weight:800;letter-spacing:-.034em;line-height:1.18}
 .chart-dates button{background:transparent;border:0;border-radius:5px;padding:3px 1px;line-height:1.2;font-size:10px;color:#54634a;font-weight:800;text-align:center;min-height:30px}
 .chart-dates button:hover,.chart-dates button[aria-pressed="true"]{background:var(--green-soft)}
 .chart-dates time{display:block;color:var(--muted);font-size:9px;font-weight:650;margin-top:2px}
-footer{padding:18px 0 21px;color:#697260;display:flex;justify-content:space-between;gap:8px;font-size:10px}
-footer a{text-decoration:underline}
+footer{padding:16px 0 20px}
+.source-button{padding:0;border:0;background:transparent;color:var(--muted);font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.data-sources{padding-inline-start:20px;margin-block:0}
+.data-sources li+li{margin-top:6px}
+.dialog-source-note{margin-top:12px;color:var(--muted);font-size:12px}
 dialog{width:min(560px,calc(100% - 30px));max-height:85dvh;overflow:auto;border:1px solid var(--line);border-radius:15px;padding:0;color:var(--ink);box-shadow:0 8px 40px #1e2c2150}
 dialog::backdrop{background:#20291c77}
 .dialog-header{padding:14px 17px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;position:sticky;top:0;background:#fff;z-index:1}
@@ -193,10 +192,7 @@ dialog::backdrop{background:#20291c77}
   .topbar nav{display:none}
   .brand{font-size:21px}
   .wrap{padding-top:21px}
-  .intro{display:block;margin-bottom:16px}
-  h1{font-size:clamp(32px,8.75vw,45px);max-width:460px}
-  .intro p{font-size:13px}
-  .freshness{margin-top:12px;width:max-content;padding:4px 5px 4px 9px}
+  .freshness{width:max-content;padding:4px 5px 4px 9px}
   .freshness .icon-button{width:28px;height:28px}
   .filters{padding:10px;gap:9px;grid-template-columns:minmax(0,1fr) 100px;margin-bottom:13px}
   .fuel-field{grid-column:1/-1}
@@ -205,7 +201,6 @@ dialog::backdrop{background:#20291c77}
   .forecast{margin-top:18px}
   .forecast-grid{grid-template-columns:1fr}
   .best-day{min-height:0;padding:14px 16px}
-  .best-day p{max-width:none}
   .best-date{margin-top:5px}
   .best-price{font-size:34px;margin:2px 0 5px}
   .forecast-heading h2{font-size:19px}
@@ -215,10 +210,8 @@ dialog::backdrop{background:#20291c77}
   .forecast-heading .heading-group p{font-size:10px}
   .chart-panel{padding-inline:10px}
   .chart-key{gap:6px;font-size:9px}
-  footer{flex-direction:column}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important}}
-.charging-jump{display:none}
 .ev-filter{display:flex;gap:6px;align-items:center;font-size:12px;font-weight:800;color:var(--green)}
 .ev-filter input{accent-color:var(--green)}
 .ev-panel{overflow:hidden}
@@ -239,8 +232,6 @@ dialog::backdrop{background:#20291c77}
 .history-table th,.history-table td{padding:5px 4px;border-bottom:1px solid var(--line)}
 .history-table td:last-child,.history-table th:last-child{text-align:right}
 @media(max-width:590px){
-  .charging-jump{display:inline-flex;align-items:center;gap:4px;margin-top:8px;color:var(--green);font-size:12px;font-weight:800}
-  .charging-jump .icon{font-size:14px}
   .ev-list{grid-template-columns:1fr}
   .ev-card:nth-child(even){border-left:0}
   .ev-filter{font-size:10px}
@@ -251,10 +242,10 @@ dialog::backdrop{background:#20291c77}
 .topbar nav button:hover,.topbar nav button[aria-selected="true"],.settings-button:hover{background:#35412e;color:#f7faec}
 .topbar nav button[aria-selected="true"]{color:var(--lime)}
 .settings-button{border-color:#56604c;color:#f0f3e7;padding:5px 8px;font-size:11px;white-space:nowrap}
-.view-intro{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:18px}
-.view-context{margin-top:5px;color:var(--muted);font-size:13px}
+.view-intro{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:12px}
+.view-context{color:var(--muted);font-size:13px}
 .metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-.metric-card,.metric-slot>.best-day{min-height:188px;padding:18px 20px}
+.metric-card,.metric-slot>.best-day{min-height:145px;padding:15px 18px}
 .metric-label{display:flex;align-items:center;gap:7px;line-height:1.35;color:#465b33;font-size:12px;font-weight:800;letter-spacing:0}
 .metric-label .icon{font-size:18px}
 .metric-value{display:block;color:var(--ink);font-weight:800;font-size:clamp(25px,4vw,47px);line-height:1.12;letter-spacing:-.05em;margin:8px 0}
@@ -293,16 +284,14 @@ main[data-view="laden"]>#message{display:none}
   .brand-icon{width:26px;height:26px;margin-right:5px}
   .brand-icon .icon{font-size:17px}
   .view-intro{align-items:flex-start;margin-bottom:12px}
-  .view-intro .freshness{margin-top:0}
   .view-context{font-size:11px}
   .metric-grid{gap:8px}
-  .metric-card,.metric-slot>.best-day{padding:11px;min-height:158px}
+  .metric-card,.metric-slot>.best-day{padding:11px;min-height:122px}
   .metric-label,.metric-meta,.metric-detail{font-size:10px}
   .metric-empty{font-size:16px}
   .metric-label .icon{font-size:14px}
   .metric-slot .best-price{font-size:clamp(26px,8vw,36px)}
   .metric-slot .best-date{font-size:15px}
-  .metric-slot .best-day p{font-size:10px}
   #fuel-freshness .freshness{gap:4px}
   #fuel-freshness .freshness strong{font-size:10px}
   #power-field .segments button{font-size:10px}

@@ -33,7 +33,8 @@
     <div id="message" class="message" role="status" hidden></div>
     <section class="view-panel" id="view-tanken" role="tabpanel" aria-labelledby="tab-tanken">
       <div class="view-intro">
-        <div><h1>Tanken</h1><p id="fuel-context" class="view-context"></p></div>
+        <h1 class="visually-hidden">Tanken</h1>
+        <p id="fuel-context" class="view-context"></p>
         <div id="fuel-freshness"></div>
       </div>
       <div class="metric-grid">
@@ -49,7 +50,8 @@
 
     <section class="view-panel" id="view-laden" role="tabpanel" aria-labelledby="tab-laden" hidden>
       <div class="view-intro">
-        <div><h1>Laden</h1><p id="ev-context" class="view-context"></p></div>
+        <h1 class="visually-hidden">Laden</h1>
+        <p id="ev-context" class="view-context"></p>
         <button type="button" class="method" id="ev-overview">Alle Ladepunkte <span class="icon" aria-hidden="true">arrow_forward</span></button>
       </div>
       <div class="metric-grid">
@@ -70,20 +72,16 @@
     </section>
 
     <section class="view-panel" id="view-uebersicht" role="tabpanel" aria-labelledby="tab-uebersicht" hidden>
-    <section class="intro" aria-labelledby="main-title">
-      <div>
-        <div class="eyebrow"><span class="icon" aria-hidden="true">location_on</span> <span id="area-label">München, Bayern</span></div>
-        <h1 id="main-title">Tankpreise in deiner Nähe</h1>
-        <p>Vergleiche gemessene Preise und finde den besten Zeitpunkt zum Tanken.</p>
+    <h1 class="visually-hidden">Übersicht</h1>
+    <div class="overview-toolbar">
+      <div id="overview-freshness">
+        <div class="freshness" id="freshness">
+          <div><small>Letzte Messung</small><strong id="updated">–</strong></div>
+          <button type="button" id="refresh" class="icon-button" aria-label="Preise aktualisieren" title="Preise aktualisieren"><span class="icon" aria-hidden="true">refresh</span></button>
+        </div>
       </div>
       <a class="charging-jump" href="#ladestationen-uebersicht" data-pages hidden>E-Ladestationen <span class="icon" aria-hidden="true">arrow_forward</span></a>
-      <div id="overview-freshness">
-      <div class="freshness" id="freshness">
-        <div><small>Letzte Messung</small><strong id="updated">–</strong></div>
-        <button id="refresh" class="icon-button" aria-label="Preise aktualisieren" title="Preise aktualisieren"><span class="icon" aria-hidden="true">refresh</span></button>
-      </div>
-      </div>
-    </section>
+    </div>
 
     <div id="overview-controls">
     <section class="filters" id="filters" aria-label="Gebiet und Kraftstoff">
@@ -175,16 +173,16 @@
       <div class="forecast-heading">
         <div class="heading-group">
           <span class="section-icon icon" aria-hidden="true">show_chart</span>
-          <div><h2 id="forecast-title">7-Tage-Prognose</h2><p id="forecast-subtitle">Geschätzter Preisverlauf im Suchgebiet</p></div>
+          <div><h2 id="forecast-title">7-Tage-Prognose</h2><p id="forecast-subtitle" hidden></p></div>
         </div>
-        <button class="method" id="method" type="button"><span class="icon" aria-hidden="true">info</span> Zur Prognose</button>
+        <button class="method" id="method" type="button"><span class="icon" aria-hidden="true">info</span> Methode</button>
       </div>
       <div class="forecast-grid" id="forecast-grid">
         <div class="best-day" id="best-day"></div>
         <div class="panel chart-panel">
           <div class="chart-head">
-            <div><h3 id="chart-title">Super E10</h3><p>Erwarteter Preis in € / l</p></div>
-            <div class="chart-key"><span><i></i> Schätzung</span><span id="range-key"><i></i> Schätzspanne</span></div>
+            <div><h3 id="chart-title">Super E10 · € / l</h3></div>
+            <div class="chart-key" id="range-key"><span><i></i> Schätzspanne</span></div>
           </div>
           <div class="chart-body" id="chart-wrap">
             <canvas id="chart" aria-hidden="true"></canvas>
@@ -213,7 +211,7 @@
     </section>
     </section>
 
-    <footer><span id="source-note">Beispieldaten · Tankerkönig im Livebetrieb</span><span>Ortssuche: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> und <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></span></footer>
+    <footer><button type="button" class="source-button" id="open-sources">Quellen und Lizenzen</button></footer>
   </main>
 
   <dialog id="dialog" aria-labelledby="dialog-title">
@@ -234,11 +232,11 @@
         <label for="setting-provider">Bevorzugter Ladeanbieter</label>
         <input id="setting-provider" list="charging-providers" placeholder="Alle Anbieter" maxlength="120">
         <datalist id="charging-providers"></datalist>
-        <label for="setting-fuel">Bevorzugte Spritart</label>
+        <label for="setting-fuel">Bevorzugter Kraftstoff</label>
         <select id="setting-fuel"><option value="diesel">Diesel</option><option value="e5">Super E5</option><option value="e10">Super E10</option></select>
-        <label for="setting-minimum">Bevorzugte Mindestladeleistung (kW)</label>
+        <label for="setting-minimum">Mindestladeleistung (kW)</label>
         <input id="setting-minimum" type="number" min="0" step="any" value="0" required>
-        <label for="setting-occupancy">Bevorzugte maximale Belegung (%)</label>
+        <label for="setting-occupancy">Maximale Belegung (%)</label>
         <input id="setting-occupancy" type="number" min="0" max="100" step="any" value="100" required>
       </div>
       <div class="settings-actions">
