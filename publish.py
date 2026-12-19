@@ -220,9 +220,14 @@ def collect(root, regions):
     errors = 0
     key = os.getenv("TANKERKOENIG_API_KEY", "").strip()
     if key:
-        for index, region in enumerate(regions):
-            if index:
-                time.sleep(61)
+        tracker = root / "last-fuel-request.json"
+        previous = load(tracker)["started"] if tracker.exists() else 0
+        for region in regions:
+            delay = 61 - (time.time() - previous)
+            if delay > 0:
+                time.sleep(delay)
+            previous = time.time()
+            dump(tracker, dict(started=previous))
             try:
                 store(root, "fuel", region["id"], collect_fuel(region, key))
             except (OSError, ValueError, KeyError, TypeError) as error:
@@ -375,7 +380,7 @@ def build(root, destination, regions):
         samples = readings(root, "ev", ident, now)
         sites = register["regions"].get(ident, [])
         dump(destination / "data" / "ev" / f"{ident}.json", dict(stations=ev_site(samples, sites, now),
-             hasFeed=bool(samples), registerUpdated=register.get("observed")))
+             hasFeed=bool(samples and samples[-1]["rows"]), registerUpdated=register.get("observed")))
         for radius, fuels in fuel_site(region, archive, now).items():
             dump(destination / "data" / ident / f"{radius}.json", fuels)
 

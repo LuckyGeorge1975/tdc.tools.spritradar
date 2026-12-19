@@ -576,7 +576,7 @@ function chargingDetails(station) {
     ${feed ? `<p>${evOccupancy(station)} · zuletzt gemessen am ${measurementDate.format(station.sampled * 1000)} Uhr.</p>`
       : '<p>Belegung unbekannt. Das Ladesäulenregister liefert Standortdaten.</p>'}
     ${station.best ? `<p><strong>Geringste beobachtete Auslastung: ${slotLabel(station.best)}</strong></p>
-      <table class="history-table"><caption>Auslastung nach Zeitfenster</caption><thead><tr><th>Uhrzeit</th><th>Messtage</th><th>Ladevorgänge*</th></tr></thead>
+      <table class="history-table"><caption>Auslastung nach Zeitfenster</caption><thead><tr><th>Uhrzeit</th><th>Messtage</th><th>Auslastung*</th></tr></thead>
       <tbody>${slots.map((slot) => `<tr><td>${slotLabel(slot)}</td><td>${slot.days}</td><td>${Math.round(slot.utilization * 100)} %</td></tr>`).join("")}</tbody></table>
       <p class="dialog-note">* Durchschnittlicher Anteil ladender Ladepunkte unter den Ladepunkten mit eindeutigem Status. Grundlage sind Stichproben aus bis zu 42 Tagen.</p>`
       : feed ? '<p class="dialog-note">Für einen Vergleich werden mindestens zwei Zeitfenster mit je drei Messtagen benötigt.</p>' : ''}
