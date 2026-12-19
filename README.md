@@ -12,7 +12,7 @@ Der Schlüssel wird nur an den Sammelprozess im Workflow übergeben. Er gelangt 
 
 [regions.json](regions.json) bestimmt die erfassten Suchgebiete. Eingetragen sind München, Berlin, Hamburg und Bad Homburg vor der Höhe (61350) mit je maximal 10 km Radius. Innerhalb des veröffentlichten Gebiets lässt sich der Radius auf der Seite eingrenzen. Bei GitHub Pages können nur die konfigurierten Gebiete ausgewählt werden. Weitere Regionen erhöhen die Abrufdauer, da zwischen Anfragen an Tankerkönig mindestens 61 Sekunden liegen. Für eine großflächige oder großvolumige Erfassung müssen die Bedingungen des Datenanbieters berücksichtigt werden.
 
-Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Außerhalb der konfigurierten Gebiete kann weiterhin ein Ort manuell gewählt werden. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet.
+Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Außerhalb der konfigurierten Gebiete kann weiterhin ein Ort manuell gewählt werden. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet. SpritRadar merkt sich die ausgewählte Stadt oder GPS-Position im lokalen Speicher des Browsers und lädt sie beim nächsten Besuch ohne neue Standortabfrage. Eine neue Auswahl ersetzt die gespeicherte Position.
 
 ## Messarchiv und Prognose
 

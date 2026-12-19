@@ -13,11 +13,12 @@ const measurementDate = new Intl.DateTimeFormat("de-DE", {
   day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin",
 });
 const pages = document.querySelector('meta[name="spritradar-mode"]').content === "pages";
+const locationStorageKey = "spritradar.location.v1";
 const state = {
   place: {name: "München", region: "Bayern", lat: 48.1374, lon: 11.5755},
   radius: 5, fuel: "e10", sort: "price", data: null, places: [],
   mode: null, selectedDay: null, loading: false, watching: false, pollSeconds: 300,
-  ev: null, evLimit: 6, gps: null,
+  ev: null, evLimit: 6, gps: null, gpsRestored: false,
 };
 const viewport = $("map-viewport");
 const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
@@ -260,18 +261,49 @@ async function searchPlaces({acceptSingle = false} = {}) {
   }
 }
 
-function selectPlace(place, gps = null) {
-  cancelGpsRequest();
+function setPlace(place, gps = null, gpsRestored = false) {
   state.place = place;
   state.gps = gps;
+  state.gpsRestored = gpsRestored;
   $("gps").setAttribute("aria-pressed", String(Boolean(gps)));
   $("place-input").value = gps ? "Mein Standort" : place.name;
-  closePlaces();
   updateRadii();
   renderGpsStatus();
   resetMap();
+}
+
+function selectPlace(place, gps = null) {
+  cancelGpsRequest();
+  closePlaces();
+  setPlace(place, gps);
+  try {
+    const saved = pages ? {placeId: place.id, gps} : {place, gps};
+    localStorage.setItem(locationStorageKey, JSON.stringify(saved));
+  } catch {
+    // The selection still works when browser storage is disabled.
+  }
   loadArea({reset: true});
   if (pages) loadEv();
+}
+
+function validPosition(position) {
+  return position && typeof position.lat === "number" && typeof position.lon === "number" &&
+    position.lat >= 47 && position.lat <= 56 && position.lon >= 5 && position.lon <= 16;
+}
+
+function savedPlace() {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(locationStorageKey));
+  } catch {
+    return;
+  }
+  if (!saved) return;
+  const place = pages ? state.places.find((item) => item.id === saved.placeId) : saved.place;
+  if (!validPosition(place) || typeof place.name !== "string" || !place.name.trim()) return;
+  const gps = validPosition(saved.gps) && (!pages || distanceKm(saved.gps, place) <= place.maxRadius)
+    ? saved.gps : null;
+  return {place, gps};
 }
 
 function distanceKm(a, b) {
@@ -292,8 +324,9 @@ function stationsInRadius(stations) {
 function renderGpsStatus(message = "") {
   if (!message && state.gps) {
     const partial = pages && distanceKm(state.gps, state.place) + state.radius > state.place.maxRadius;
-    message = partial ? "GPS aktiv. Der Suchradius reicht über das erfasste Gebiet hinaus."
-      : "GPS aktiv. Entfernungen werden ab deinem Standort berechnet.";
+    const prefix = state.gpsRestored ? "Gespeicherter Standort." : "GPS aktiv.";
+    message = partial ? `${prefix} Der Suchradius reicht über das erfasste Gebiet hinaus.`
+      : `${prefix} Entfernungen werden ab diesem Standort berechnet.`;
   }
   $("gps-status").textContent = message;
   $("gps-status").hidden = !message;
@@ -330,7 +363,7 @@ function locate() {
         .filter(({place, km}) => km <= place.maxRadius).sort((a, b) => a.km - b.km)[0];
       if (nearest) selectPlace(nearest.place, gps);
       else renderGpsStatus("Dein Standort liegt außerhalb der erfassten Gebiete. Wähle einen Ort über die Suche.");
-    } else if (gps.lat >= 47 && gps.lat <= 56 && gps.lon >= 5 && gps.lon <= 16) {
+    } else if (validPosition(gps)) {
       selectPlace({name: "Mein Standort", ...gps}, gps);
     } else {
       renderGpsStatus("Dein Standort liegt außerhalb des unterstützten Suchgebiets in Deutschland.");
@@ -839,19 +872,17 @@ async function start() {
     const config = await getJSON("/api/config");
     state.places = config.places;
     if (pages) {
-      state.place = config.places[0];
-      $("place-input").value = state.place.name;
       $("place-input").title = "Suche in den erfassten Gebieten";
       document.querySelectorAll("[data-pages]").forEach((item) => { item.hidden = false; });
       $("refresh").title = "Letzte Veröffentlichung neu laden";
       $("refresh").setAttribute("aria-label", "Letzte Veröffentlichung neu laden");
-      updateRadii();
-      resetMap();
-      loadEv();
     } else {
       setMode(config.mode);
       state.pollSeconds = config.pollSeconds;
     }
+    const initial = savedPlace() ?? {place: pages ? config.places[0] : state.place};
+    setPlace(initial.place, initial.gps, Boolean(initial.gps));
+    if (pages) loadEv();
     $("gps").disabled = false;
   } catch {
     status("Verbindung zum Preisserver fehlgeschlagen.");
