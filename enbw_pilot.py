@@ -1,4 +1,4 @@
-"""Import authorised EnBW DATEX II files for the Bad Homburg pilot."""
+"""Import authorised EnBW DATEX II files and join them to register EVSE IDs."""
 import argparse
 import re
 import time
@@ -148,17 +148,19 @@ def status_samples(payloads, matches, now):
 
 
 def import_files(archive, static_file, status_files):
-    register = load(archive / "ev-register.json.gz")["regions"][REGION]
+    directory = load(archive / "ev-register.json.gz")
+    scope = "de" if "stations" in directory else REGION
+    register = directory["stations"] if scope == "de" else directory["regions"][REGION]
     matches = static_matches(load(static_file), register)
     if not matches:
-        raise ValueError("Keine eindeutige EVSE-Zuordnung für Bad Homburg.")
+        raise ValueError("Keine eindeutige EVSE-Zuordnung zum Ladesäulenregister.")
     samples = list(status_samples((load(path) for path in status_files), matches, int(time.time())))
     if not any(rows for _, rows in samples):
         raise ValueError("Die gelieferten Dateien enthalten keine zugeordneten Belegungsdaten.")
     # Validate all deliveries before persisting any of them.
     for observed, rows in samples:
-        store(archive, "ev-enbw", REGION, rows, observed)
-    print(f"Bad Homburg: {len(matches)} eindeutige EVSE-IDs, {len(samples)} Statuspublikation(en) importiert.")
+        store(archive, "ev-enbw", scope, rows, observed)
+    print(f"{len(matches)} eindeutige EVSE-IDs, {len(samples)} Statuspublikation(en) importiert.")
 
 
 if __name__ == "__main__":

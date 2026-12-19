@@ -27,6 +27,7 @@ FUELS = ("e10", "e5", "diesel")
 REQUEST_SPACING = 61
 REGION_INTERVAL = 12 * 3600
 API_KEY = os.getenv("TANKERKOENIG_API_KEY", "").strip()
+WEB_ORIGIN = os.getenv("SPRITRADAR_WEB_ORIGIN", "").strip()
 DATABASE = os.getenv("SPRITRADAR_DB", str(ROOT / "data" / "prices.sqlite3"))
 class PriceRequestThrottled(Exception):
     def __init__(self, retry_after):
@@ -353,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if WEB_ORIGIN and urlsplit(self.path).path == "/api/postcode-fuel" and self.headers.get("Origin") == WEB_ORIGIN:
+            self.send_header("Access-Control-Allow-Origin", WEB_ORIGIN)
+            self.send_header("Vary", "Origin")
         self.send_header("Cache-Control", cache or ("no-store" if "json" in mime else "no-cache"))
         self.end_headers()
         if self.command != "HEAD":
@@ -371,7 +375,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(dict(places=find_places(params.get("q", [""])[0].strip()[:100])))
             except (OSError, ValueError, KeyError):
                 self.send_json(dict(error="Ortssuche ist gerade nicht erreichbar."), 502)
-        elif request.path == "/api/area":
+        elif request.path in {"/api/area", "/api/postcode-fuel"}:
+            if request.path == "/api/postcode-fuel":
+                if not WEB_ORIGIN or self.headers.get("Origin") != WEB_ORIGIN:
+                    self.send_json(dict(error="Diese Webseite darf keine Preise über diesen Server abfragen."), 403)
+                    return
+                if not API_KEY:
+                    self.send_json(dict(error="Auf dem Preisserver ist kein Tankerkönig-Schlüssel eingerichtet."), 503)
+                    return
+                places = postcodes().get(params.get("postal", [""])[0])
+                if not places:
+                    self.send_json(dict(error="Keine gültige deutsche PLZ gefunden."), 400)
+                    return
+                params.update(lat=[places[0]["lat"]], lon=[places[0]["lon"]])
             try:
                 self.send_json(area(params, not API_KEY))
             except PriceRequestThrottled as error:

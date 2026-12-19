@@ -24,6 +24,8 @@ const state = {
   mode: null, selectedDay: null, loading: false,
   ev: null, evLimit: 6, evError: false, gps: null, gpsRestored: false,
   view: "tanken", power: "all", preferences: loadPreferences(),
+  placeIndex: new Set(), chargingTiles: null, registerUpdated: null,
+  fuelApiUrl: null, requestedPostal: null,
 };
 const viewport = $("map-viewport");
 const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
@@ -75,12 +77,15 @@ function icon(name, classes = "") {
 
 async function getJSON(path, params, signal) {
   let url;
-  if (pages) {
+  const remoteFuel = pages && path === "/api/area" && params.postal;
+  if (remoteFuel) {
+    url = new URL(state.fuelApiUrl);
+    url.search = new URLSearchParams({postal: params.postal, radius: params.radius, fuel: params.fuel});
+  } else if (pages) {
     if (path === "/api/places") {
-      const query = params.q.toLocaleLowerCase("de");
-      return {places: state.places.filter((place) =>
-        [place.name, place.id, place.postal].some((value) => value.toLocaleLowerCase("de").includes(query)))};
+      return {places: await searchPublishedPlaces(params.q, signal)};
     }
+    if (path === "/api/ev" && state.chargingTiles) return loadChargingTiles(signal);
     const file = path === "/api/config" ? "config.json" : path === "/api/ev"
       ? `ev/${state.place.id}.json` : `${state.place.id}/${params.radius}.json`;
     url = new URL(`data/${file}`, document.baseURI);
@@ -89,14 +94,70 @@ async function getJSON(path, params, signal) {
     url.search = new URLSearchParams(params || {});
   }
   const response = await fetch(url, {signal, cache: "no-cache"});
-  if (!response.ok && pages) throw new Error("Die zuletzt veröffentlichten Messwerte konnten nicht geladen werden.");
+  if (!response.ok && pages && !remoteFuel) {
+    throw new Error("Die zuletzt veröffentlichten Messwerte konnten nicht geladen werden.");
+  }
   const data = await response.json();
   if (!response.ok) {
     const error = new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
     error.retryAfter = data.retryAfter;
     throw error;
   }
-  return pages && path === "/api/area" ? data[params.fuel] : data;
+  return pages && path === "/api/area" && !remoteFuel ? data[params.fuel] : data;
+}
+
+async function publishedData(path, signal) {
+  const response = await fetch(new URL(`data/${path}`, document.baseURI), {signal});
+  if (!response.ok) throw new Error("Die veröffentlichten Daten konnten nicht geladen werden.");
+  return response.json();
+}
+
+function searchKey(value) {
+  return value.toLocaleLowerCase("de").replaceAll("ß", "ss")
+    .normalize("NFD").replace(/[^a-z0-9]/g, "");
+}
+
+async function searchPublishedPlaces(query, signal) {
+  const key = searchKey(query);
+  if (key.length < 2) return [];
+  const numeric = /^[0-9]+$/.test(key);
+  const known = state.places.filter((place) => numeric ? place.postal.startsWith(key)
+    : searchKey(place.name).startsWith(key) || searchKey(place.id).startsWith(key));
+  if (known.some((place) => key === place.postal || key === searchKey(place.name))) return known.slice(0, 8);
+  const prefix = `${numeric ? "plz" : "ort"}-${key.slice(0, 2)}`;
+  if (!state.placeIndex.has(prefix)) return known.slice(0, 8);
+  const items = await publishedData(`orte/${prefix}.json`, signal);
+  const choices = new Map(known.map((place) => [place.postal, place]));
+  const seenNames = new Set(known.map((place) => searchKey(place.name) + "/" + place.region));
+  for (const [postal, name, region, lat, lon] of items) {
+    if (choices.size >= 8) break;
+    const nameKey = searchKey(name) + "/" + region;
+    if (!(numeric ? postal.startsWith(key) : searchKey(name).startsWith(key)) ||
+        choices.has(postal) || (!numeric && seenNames.has(nameKey))) continue;
+    choices.set(postal, state.places.find((place) => place.postal === postal) ||
+      {id: `plz-${postal}`, postal, name, region, lat, lon, maxRadius: 25});
+    seenNames.add(nameKey);
+  }
+  return [...choices.values()];
+}
+
+async function loadChargingTiles(signal) {
+  const center = state.gps || state.place;
+  const radius = state.place.maxRadius;
+  const latMargin = radius / 110;
+  const lonMargin = radius / 60;
+  const tiles = [];
+  for (let lat = Math.floor((center.lat - latMargin) * 2); lat <= Math.floor((center.lat + latMargin) * 2); lat++) {
+    for (let lon = Math.floor((center.lon - lonMargin) * 2); lon <= Math.floor((center.lon + lonMargin) * 2); lon++) {
+      const tile = `${lat}-${lon}`;
+      if (state.chargingTiles.has(tile)) tiles.push(publishedData(`laden-de/${tile}.json`, signal));
+    }
+  }
+  const stations = (await Promise.all(tiles)).flat().map((station) => ({
+    ...station, distance: distanceKm(center, station),
+  })).filter((station) => station.distance <= radius);
+  stations.sort((a, b) => (a.source === "register") - (b.source === "register") || a.distance - b.distance);
+  return {stations, hasFeed: stations.some((station) => station.source !== "register"), registerUpdated: state.registerUpdated};
 }
 
 function status(message = "") {
@@ -107,12 +168,26 @@ function status(message = "") {
 function renderAreaLabels() {
   const {name, region} = state.place;
   const place = region && name !== region ? `${name}, ${region}` : name;
-  $("area-label").textContent = pages && state.gps ? `Mein Standort · ${place}` : place;
+  const display = state.gps && name !== "Mein Standort" ? `Mein Standort · ${place}` : place;
+  $("area-label").textContent = display;
   $("map-area").textContent = state.gps ? "Mein Standort" : name;
   $("map-area").title = name;
   $("station-subtitle").textContent = `${fuelNames[state.fuel]} · Preis pro Liter`;
   $("chart-title").textContent = fuelNames[state.fuel];
-  $("fuel-context").textContent = `${state.gps ? `Mein Standort · ${name}` : name} · ${state.radius} km · ${fuelNames[state.fuel]}`;
+  $("fuel-context").textContent = `${display} · ${state.radius} km · ${fuelNames[state.fuel]}`;
+  if (pages) {
+    const label = remotePostcode() ? "Tankstellenpreise für diese PLZ abrufen" : "Letzte Veröffentlichung neu laden";
+    $("refresh").title = label;
+    $("refresh").setAttribute("aria-label", label);
+  }
+}
+
+function publishedPriceArea() {
+  return state.places.some((place) => place.id === state.place.id);
+}
+
+function remotePostcode() {
+  return pages && state.fuelApiUrl && !publishedPriceArea() && state.place.postal;
 }
 
 function setMode(mode) {
@@ -120,18 +195,33 @@ function setMode(mode) {
   renderMode();
   $("source-note").innerHTML = (mode === "live" || mode === "snapshot")
     ? 'Preisdaten: <a href="https://creativecommons.tankerkoenig.de/" target="_blank" rel="noopener">Tankerkönig</a> · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>'
-    : "Demo-Modus · Preise und Änderungen sind Beispiele";
+    : mode === "demo" ? "Demo-Modus · Preise und Änderungen sind Beispiele" : "Tankerkönig-Preise nach veröffentlichtem Messgebiet";
 }
 
 function renderMode() {
   const charging = state.view === "laden";
   const measured = charging ? Boolean(state.ev?.hasFeed) : state.mode === "live" || state.mode === "snapshot";
   $("mode").classList.toggle("live", measured);
-  $("mode-text").textContent = charging ? "Ladedaten" : measured ? "Messwerte" : state.mode === "demo" ? "Demo-Modus" : "Datenquelle …";
+  $("mode-text").textContent = charging ? "Ladedaten" : measured ? "Messwerte" : state.mode === "demo" ? "Demo-Modus"
+    : state.mode === "unavailable" ? "Keine Messwerte" : "Datenquelle …";
 }
 
-async function loadArea({reset = false} = {}) {
+async function loadArea({reset = false, requestPrices = false} = {}) {
   areaRequest?.abort();
+  const postal = remotePostcode();
+  if (requestPrices && postal) state.requestedPostal = postal;
+  if (pages && state.places.length && !publishedPriceArea() && !(postal && postal === state.requestedPostal)) {
+    state.loading = false;
+    state.data = null;
+    state.selectedDay = null;
+    $("refresh").setAttribute("aria-busy", "false");
+    $("station-list").setAttribute("aria-busy", "false");
+    setMode("unavailable");
+    status(postal ? "Über die Schaltfläche neben „Letzte Messung“ kannst du die Preise für diese PLZ abrufen."
+      : "Für dieses Gebiet sind noch keine Tankstellenpreise veröffentlicht.");
+    renderData();
+    return;
+  }
   const controller = new AbortController();
   areaRequest = controller;
   state.loading = true;
@@ -146,7 +236,7 @@ async function loadArea({reset = false} = {}) {
   try {
     const {lat, lon} = state.gps || state.place;
     const radius = pages && state.gps ? state.place.maxRadius : state.radius;
-    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel}, controller.signal);
+    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel, postal}, controller.signal);
     if (controller.signal.aborted) return;
     state.data = pages && state.gps ? {...data, stations: stationsInRadius(data.stations)} : data;
     setMode(data.mode);
@@ -278,7 +368,7 @@ function showPlaces(places) {
   results.innerHTML = places.length ? places.map((place, i) => `<button type="button" data-place="${i}">
     ${icon("location_on")}<span><strong>${escapeHtml(place.name)}</strong>
     <small>${escapeHtml([place.postal, place.region].filter(Boolean).join(" · "))}</small></span></button>`).join("")
-    : `<p>${pages ? "Dieses Gebiet wird derzeit nicht erfasst." : "Kein Ort in Deutschland gefunden."}</p>`;
+    : "<p>Kein Ort in Deutschland gefunden.</p>";
 }
 
 async function searchPlaces({acceptSingle = false} = {}) {
@@ -323,9 +413,10 @@ function setPlace(place, gps = null, gpsRestored = false) {
 function selectPlace(place, gps = null) {
   cancelGpsRequest();
   closePlaces();
+  state.requestedPostal = null;
   setPlace(place, gps);
   try {
-    const saved = pages ? {placeId: place.id, gps} : {place, gps};
+    const saved = pages ? {placeId: place.id, place, gps} : {place, gps};
     localStorage.setItem(locationStorageKey, JSON.stringify(saved));
   } catch {
     // The selection still works when browser storage is disabled.
@@ -347,7 +438,8 @@ function savedPlace() {
     return;
   }
   if (!saved) return;
-  const place = pages ? state.places.find((item) => item.id === saved.placeId) : saved.place;
+  const place = pages ? state.places.find((item) => item.id === saved.placeId) ||
+    (saved.place && {...saved.place, maxRadius: 25}) : saved.place;
   if (!validPosition(place) || typeof place.name !== "string" || !place.name.trim()) return;
   const gps = validPosition(saved.gps) && (!pages || distanceKm(saved.gps, place) <= place.maxRadius)
     ? saved.gps : null;
@@ -371,9 +463,9 @@ function stationsInRadius(stations) {
 
 function renderGpsStatus(message = "") {
   if (!message && state.gps) {
-    const partial = pages && distanceKm(state.gps, state.place) + state.radius > state.place.maxRadius;
+    const partial = pages && publishedPriceArea() && distanceKm(state.gps, state.place) + state.radius > state.place.maxRadius;
     const prefix = state.gpsRestored ? "Gespeicherter Standort." : "GPS aktiv.";
-    message = partial ? `${prefix} Der Suchradius reicht über das erfasste Gebiet hinaus.`
+    message = partial ? `${prefix} Die veröffentlichten Tankpreise decken diesen Suchradius teilweise ab.`
       : `${prefix} Entfernungen werden ab diesem Standort berechnet.`;
   }
   $("gps-status").textContent = message;
@@ -406,11 +498,11 @@ function locate() {
     if (request !== gpsRequest) return;
     finish();
     const gps = {lat: coords.latitude, lon: coords.longitude};
-    if (pages) {
+    if (pages && validPosition(gps)) {
       const nearest = state.places.map((place) => ({place, km: distanceKm(gps, place)}))
         .filter(({place, km}) => km <= place.maxRadius).sort((a, b) => a.km - b.km)[0];
       if (nearest) selectPlace(nearest.place, gps);
-      else renderGpsStatus("Dein Standort liegt außerhalb der erfassten Gebiete. Wähle einen Ort über die Suche.");
+      else selectPlace({name: "Mein Standort", id: null, maxRadius: 25, ...gps}, gps);
     } else if (validPosition(gps)) {
       selectPlace({name: "Mein Standort", ...gps}, gps);
     } else {
@@ -679,6 +771,11 @@ async function loadEv() {
   state.ev = null;
   state.evError = false;
   state.evLimit = 6;
+  if (!state.chargingTiles && !state.places.some((place) => place.id === state.place.id)) {
+    state.evError = true;
+    renderEv();
+    return;
+  }
   renderEv();
   try {
     const data = await getJSON("/api/ev", {}, controller.signal);
@@ -836,6 +933,13 @@ function showSource() {
     return;
   }
   if (pages) {
+    if (state.mode === "unavailable") {
+      showDialog("Tankstellenpreise für weitere Gebiete", `<div class="dialog-copy">
+        <p>Für dieses Gebiet liegt noch keine veröffentlichte Preismessung vor. Die Ladepunktkarte und Ortssuche funktionieren deutschlandweit.</p>
+        <p>Mit Schreibzugriff auf das Repository kannst du unter „Run workflow“ eine deutsche PLZ für den Preisabruf angeben.</p>
+        <a class="directions" href="https://github.com/LuckyGeorge1975/tdc.tools.spritradar/actions/workflows/pages.yml" target="_blank" rel="noopener">Preisabruf auf GitHub ${icon("arrow_forward")}</a></div>`);
+      return;
+    }
     const text = state.mode === "snapshot"
       ? "Die Preise stammen aus der letzten veröffentlichten Tankerkönig-Messung. Je Gebiet werden höchstens alle zwölf Stunden neue Preise abgerufen."
       : "Bis zur ersten erfolgreichen Tankerkönig-Abfrage zeigt das Suchgebiet Beispieldaten. Diese werden im Archiv nicht gespeichert.";
@@ -1042,7 +1146,11 @@ for (const button of document.querySelectorAll("[data-power]")) {
   });
 }
 $("refresh").addEventListener("click", () => {
-  loadArea();
+  if (pages && !publishedPriceArea() && !remotePostcode()) {
+    location.reload();
+    return;
+  }
+  loadArea({requestPrices: true});
   if (pages) loadEv();
 });
 $("all-stations").addEventListener("click", () => {
@@ -1109,7 +1217,11 @@ async function start() {
     const config = await getJSON("/api/config");
     state.places = config.places;
     if (pages) {
-      $("place-input").title = "Suche in den erfassten Gebieten";
+      state.placeIndex = new Set(config.placeIndex || []);
+      state.chargingTiles = config.chargingTiles ? new Set(config.chargingTiles) : null;
+      state.registerUpdated = config.registerUpdated;
+      state.fuelApiUrl = config.fuelApiUrl || null;
+      $("place-input").title = "Ort oder Postleitzahl in Deutschland suchen";
       document.querySelectorAll("[data-pages]").forEach((item) => { item.hidden = false; });
       $("refresh").title = "Letzte Veröffentlichung neu laden";
       $("refresh").setAttribute("aria-label", "Letzte Veröffentlichung neu laden");

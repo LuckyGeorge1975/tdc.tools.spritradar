@@ -11,18 +11,20 @@ import shutil
 import statistics
 import subprocess
 import time
+import unicodedata
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from server import (BERLIN, FUELS, REGION_INTERVAL, REQUEST_SPACING, ROOT, STATIC,
-                    TankerkoenigPaused, area, tank_stations)
+                    TankerkoenigPaused, area, postcodes, tank_stations)
 
 RADII = (2, 5, 10, 15, 25)
 REGISTER = "https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html"
 REGISTER_HOST = "data.bundesnetzagentur.de"
-REGISTER_VERSION = 2
+REGISTER_VERSION = 3
 RULE_DATE = datetime(2026, 4, 1, tzinfo=BERLIN).date()
 DAY = 86400
 
@@ -39,6 +41,43 @@ def load_regions():
     if not regions:
         raise ValueError("regions.json benötigt mindestens ein Gebiet.")
     return regions
+
+
+def requested_region(postal, regions):
+    if not re.fullmatch(r"[0-9]{5}", postal) or postal not in postcodes():
+        raise ValueError("Für den Preisabruf ist eine gültige deutsche PLZ erforderlich.")
+    existing = next((region for region in regions if region["postal"] == postal), None)
+    if existing:
+        return existing
+    return dict(postcodes()[postal][0], id=f"plz-{postal}", maxRadius=10)
+
+
+def publish_regions(root, configured):
+    extra = [load(path) for path in sorted((root / "fuel-regions").glob("plz-*.json"))]
+    postal_codes = {region["postal"] for region in configured}
+    return configured + [region for region in extra if region["postal"] not in postal_codes]
+
+
+def search_key(name):
+    plain = unicodedata.normalize("NFD", name.casefold())
+    return re.sub(r"[^a-z0-9]", "", plain)
+
+
+def publish_places(destination):
+    by_prefix = defaultdict(list)
+    published = set()
+    for matches in postcodes().values():
+        for place in matches:
+            row = [place[key] for key in ("postal", "name", "region", "lat", "lon")]
+            by_prefix["plz-" + place["postal"][:2]].append(row)
+            key = search_key(place["name"])
+            town = (key, place["region"])
+            if len(key) >= 2 and town not in published:
+                published.add(town)
+                by_prefix["ort-" + key[:2]].append(row)
+    for key, rows in by_prefix.items():
+        dump(destination / "data" / "orte" / f"{key}.json", rows)
+    return sorted(by_prefix)
 
 
 def json_text(value):
@@ -106,18 +145,17 @@ def price(station, fuel):
     return None
 
 
-def collect_register(regions):
+def collect_register():
     with urlopen(REGISTER, timeout=30) as page:
         html = page.read().decode("utf-8")
     match = re.search(r'href="(https://data\.bundesnetzagentur\.de/[^"]+/Ladesaeulenregister_BNetzA_[\d-]+\.csv)"', html)
     if not match or urlsplit(match[1]).hostname != REGISTER_HOST:
         raise ValueError("CSV-Link der Bundesnetzagentur fehlt.")
     with urlopen(match[1], timeout=120) as response:
-        return parse_register(io.TextIOWrapper(response, encoding="utf-8-sig", newline=""), regions)
+        return list(register_rows(io.TextIOWrapper(response, encoding="utf-8-sig", newline="")))
 
 
-def parse_register(stream, regions):
-    result = {region["id"]: [] for region in regions}
+def register_rows(stream):
     for line in stream:
         if line.startswith("Ladeeinrichtungs-ID;"):
             fields = next(csv.reader([line], delimiter=";"))
@@ -125,7 +163,7 @@ def parse_register(stream, regions):
     else:
         raise ValueError("Kopfzeile im Ladesäulenregister fehlt.")
     power_fields = [field for field in fields if re.fullmatch(r"Nennleistung Stecker\s*\d+", field)]
-    for row in csv.DictReader(stream, fieldnames=fields, delimiter=";"):
+    for row in csv.DictReader(stream, fieldnames=fields, delimiter=";", strict=True):
         try:
             lat = float(row["Breitengrad"].replace(",", "."))
             lon = float(row["Längengrad"].replace(",", "."))
@@ -139,23 +177,25 @@ def parse_register(stream, regions):
         if not powers and count == 1:
             unit_power = positive_power(row.get("Nennleistung Ladeeinrichtung [kW]"))
             powers = [unit_power] if unit_power is not None else []
-        for region in regions:
-            # Skip distant rows before applying the spherical distance.
-            span = region["maxRadius"] / 68
-            if abs(lat - region["lat"]) > span or abs(lon - region["lon"]) > span:
-                continue
-            km = distance(region, lat, lon)
-            if km > region["maxRadius"]:
-                continue
-            result[region["id"]].append(dict(
-                id=f"bnetza-{row['Ladeeinrichtungs-ID']}",
-                name=row.get("Anzeigename (Karte)") or row.get("Betreiber") or "Ladeeinrichtung",
-                provider=row.get("Betreiber") or "",
-                address=" ".join(filter(None, (row.get("Straße"), row.get("Hausnummer")))),
-                total=count, lat=lat, lon=lon, distance=round(km, 3),
-                powersKw=powers,
-                evseIds=[row[key] for key in fields if key.startswith("EVSE-ID") and row.get(key)],
-            ))
+        yield dict(
+            id=f"bnetza-{row['Ladeeinrichtungs-ID']}",
+            name=row.get("Anzeigename (Karte)") or row.get("Betreiber") or "Ladeeinrichtung",
+            provider=row.get("Betreiber") or "",
+            address=" ".join(filter(None, (row.get("Straße"), row.get("Hausnummer")))),
+            total=count, lat=lat, lon=lon, powersKw=powers,
+            evseIds=[row[key] for key in fields if key.startswith("EVSE-ID") and row.get(key)],
+        )
+
+
+def stations_near(stations, region):
+    span = region["maxRadius"] / 60
+    result = []
+    for row in stations:
+        if abs(row["lat"] - region["lat"]) > span or abs(row["lon"] - region["lon"]) > span:
+            continue
+        km = distance(region, row["lat"], row["lon"])
+        if km <= region["maxRadius"]:
+            result.append(dict(row, distance=round(km, 3)))
     return result
 
 
@@ -172,7 +212,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def collect_ocpi(url, token, regions):
+def collect_ocpi(url, token):
     origin = urlsplit(url)
     if origin.scheme != "https" or not origin.hostname or origin.username:
         raise ValueError("EV_OCPI_URL benötigt einen HTTPS-Feed.")
@@ -180,7 +220,7 @@ def collect_ocpi(url, token, regions):
     if token:
         headers["Authorization"] = f"Token {token}"
     opener = build_opener(NoRedirect())
-    result = {region["id"]: {} for region in regions}
+    result = {}
     visited = set()
     while url:
         target = urlsplit(url)
@@ -196,12 +236,9 @@ def collect_ocpi(url, token, regions):
             parsed = ocpi_location(location)
             if parsed is None:
                 continue
-            for region in regions:
-                km = distance(region, parsed["lat"], parsed["lon"])
-                if km <= region["maxRadius"]:
-                    result[region["id"]][parsed["id"]] = dict(parsed, distance=round(km, 3))
+            result[parsed["id"]] = parsed
         url = urljoin(url, next_page[1]) if next_page else None
-    return {ident: list(locations.values()) for ident, locations in result.items()}
+    return list(result.values())
 
 
 def ocpi_location(location):
@@ -285,27 +322,24 @@ def collect_fuel_due(root, regions, checkpoint=None):
     return errors
 
 
-def collect_ev(root, regions):
+def collect_ev(root):
     errors = 0
     ev_url = os.getenv("EV_OCPI_URL", "").strip()
     if ev_url:
         try:
-            rows = collect_ocpi(ev_url, os.getenv("EV_OCPI_TOKEN", "").strip(), regions)
-            for ident, stations in rows.items():
-                store(root, "ev", ident, stations)
+            rows = collect_ocpi(ev_url, os.getenv("EV_OCPI_TOKEN", "").strip())
+            store(root, "ev", "de", rows)
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"OCPI-Abruf fehlgeschlagen ({type(error).__name__}).")
             errors += 1
     register = root / "ev-register.json.gz"
     registered = load(register) if register.exists() else {}
-    ids = {region["id"] for region in regions}
-    signature = {region["id"]: [region["lat"], region["lon"], region["maxRadius"]] for region in regions}
-    if (time.time() - registered.get("observed", 0) >= 7 * DAY or
-        set(registered.get("regions", {})) != ids or registered.get("signature") != signature or
-        registered.get("version") != REGISTER_VERSION):
+    if time.time() - registered.get("observed", 0) >= 7 * DAY or registered.get("version") != REGISTER_VERSION:
         try:
-            dump(register, dict(observed=int(time.time()), signature=signature, version=REGISTER_VERSION,
-                                regions=collect_register(regions)))
+            stations = collect_register()
+            if not stations:
+                raise ValueError("Das Register enthält keine Ladeeinrichtungen.")
+            dump(register, dict(observed=int(time.time()), version=REGISTER_VERSION, stations=stations))
         except (OSError, ValueError, csv.Error) as error:
             print(f"Ladesäulenregister konnte nicht aktualisiert werden ({type(error).__name__}).")
             errors += 1
@@ -422,7 +456,17 @@ def ev_site(entries, register, now, enbw_entries=()):
             continue
         stations.append(dict(row, source="register"))
     return [dict((key, value) for key, value in station.items() if key not in {"evseIds", "observedEvseIds"})
-            for station in sorted(stations, key=lambda row: (row["source"] == "register", row["distance"]))]
+            for station in sorted(stations, key=lambda row: (row["source"] == "register", row.get("distance", 0)))]
+
+
+def publish_charging_tiles(destination, stations):
+    tiles = defaultdict(list)
+    for station in stations:
+        tile = f'{math.floor(station["lat"] * 2)}-{math.floor(station["lon"] * 2)}'
+        tiles[tile].append(station)
+    for tile, rows in tiles.items():
+        dump(destination / "data" / "laden-de" / f"{tile}.json", rows)
+    return sorted(tiles)
 
 
 def build(root, destination, regions):
@@ -433,17 +477,33 @@ def build(root, destination, regions):
     (destination / ".nojekyll").touch()
     for name in ("manrope-license.txt", "material-symbols-license.txt"):
         shutil.copyfile(ROOT / name, destination / name)
-    dump(destination / "data" / "config.json", dict(mode="pages", places=regions))
     register_path = root / "ev-register.json.gz"
     register = load(register_path) if register_path.exists() else {"regions":{}}
     now = int(time.time())
+    nationwide = None
+    if "stations" in register:
+        enbw = readings(root, "ev-enbw", "de", now) or readings(root, "ev-enbw", "bad-homburg", now)
+        nationwide = ev_site(readings(root, "ev", "de", now), register["stations"], now, enbw)
+    fuel_api = os.getenv("SPRITRADAR_FUEL_API_URL", "").strip()
+    endpoint = urlsplit(fuel_api)
+    if fuel_api and (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+                     or endpoint.query or endpoint.fragment):
+        raise ValueError("SPRITRADAR_FUEL_API_URL benötigt eine HTTPS-URL ohne Zugangsdaten oder Parameter.")
+    dump(destination / "data" / "config.json", dict(
+        mode="pages", places=regions, placeIndex=publish_places(destination),
+        chargingTiles=publish_charging_tiles(destination, nationwide) if nationwide is not None else None,
+        registerUpdated=register.get("observed"), fuelApiUrl=fuel_api or None,
+    ))
     for region in regions:
         ident = region["id"]
         archive = readings(root, "fuel", ident, now)
-        samples = readings(root, "ev", ident, now)
-        sites = register["regions"].get(ident, [])
-        enbw = readings(root, "ev-enbw", ident, now) if ident == "bad-homburg" else []
-        charging = ev_site(samples, sites, now, enbw)
+        if nationwide is not None:
+            charging = stations_near(nationwide, region)
+        else:
+            samples = readings(root, "ev", ident, now)
+            sites = register.get("regions", {}).get(ident, [])
+            enbw = readings(root, "ev-enbw", ident, now) if ident == "bad-homburg" else []
+            charging = ev_site(samples, sites, now, enbw)
         dump(destination / "data" / "ev" / f"{ident}.json", dict(stations=charging,
              hasFeed=any(row["source"] != "register" for row in charging), registerUpdated=register.get("observed")))
         for radius, fuels in fuel_site(region, archive, now).items():
@@ -457,6 +517,7 @@ if __name__ == "__main__":
     parser.add_argument("--collect", action="store_true")
     parser.add_argument("--collect-fuel", action="store_true")
     parser.add_argument("--collect-ev", action="store_true")
+    parser.add_argument("--postcode", help="Preisabruf auf diese deutsche PLZ begrenzen")
     parser.add_argument("--checkpoint", type=Path)
     args = parser.parse_args()
     if not (args.site or args.collect or args.collect_fuel or args.collect_ev):
@@ -465,10 +526,14 @@ if __name__ == "__main__":
     regions = load_regions()
     errors = 0
     if args.collect or args.collect_fuel:
-        errors += collect_fuel_due(args.archive, regions, args.checkpoint.resolve() if args.checkpoint else None)
+        target = requested_region(args.postcode, regions) if args.postcode else None
+        errors += collect_fuel_due(args.archive, [target] if target else regions,
+                                   args.checkpoint.resolve() if args.checkpoint else None)
+        if target and target not in regions and any((args.archive / "fuel" / target["id"]).glob("*.json.gz")):
+            dump(args.archive / "fuel-regions" / f'{target["id"]}.json', target)
     if args.collect or args.collect_ev:
-        errors += collect_ev(args.archive, regions)
+        errors += collect_ev(args.archive)
     if args.site:
-        build(args.archive, args.site, regions)
+        build(args.archive, args.site, publish_regions(args.archive, regions))
     if errors:
         print(f"::warning::{errors} Datenabruf(e) fehlgeschlagen. Vorhandene Messwerte wurden beibehalten.")

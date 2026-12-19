@@ -8,13 +8,15 @@ Die App startet im Reiter **Tanken** mit dem günstigsten gemessenen Preis und d
 
 1. In **Settings → Pages → Build and deployment → Source** den Eintrag **GitHub Actions** wählen.
 2. In **Settings → Secrets and variables → Actions** das Repository-Secret **`TANKERKOENIG_API_KEY`** mit dem persönlichen Schlüssel von [Tankerkönig](https://onboarding.tankerkoenig.de/) anlegen.
-3. Unter **Actions → SpritRadar Pages → Run workflow** den ersten Preisabruf starten. Änderungen auf `main` veröffentlichen die vorhandenen Preismessungen. Sie lösen keinen Tankerkönig-Abruf aus.
+3. Unter **Actions → SpritRadar Pages → Run workflow** den Preisabruf starten. Über das Feld **postcode** lässt sich eine beliebige deutsche PLZ auswählen. Der Lauf ruft für diese PLZ einmalig alle drei Kraftstoffe im Umkreis bis 10 km ab und veröffentlicht die erfolgreiche Messung. Ist das Feld leer, bearbeitet der Lauf die vier Gebiete aus [regions.json](regions.json). Änderungen auf `main` veröffentlichen vorhandene Messungen ohne neuen Tankerkönig-Abruf.
 
-Verwende einen eigenen persönlichen API-Schlüssel. GitHub gibt ihn nur an den Schritt für den Preisabruf weiter. Er gelangt weder in die Webseite noch in das Messarchiv oder die Logs. Ohne Schlüssel oder erste erfolgreiche Abfrage zeigt das betroffene Gebiet beschriftete Beispielpreise. Nach einem fehlerhaften Abruf bleiben die letzten erfolgreichen Messungen mit Zeitstempel sichtbar.
+Verwende einen eigenen persönlichen API-Schlüssel. GitHub gibt ihn nur an den Schritt für den Preisabruf weiter. Auf Pages werden echte Preise pro veröffentlichtem Messgebiet angezeigt. Bei neuen Orten ohne Messung meldet die App den fehlenden Preisstand. Nach einem fehlerhaften Abruf bleibt die letzte erfolgreiche Messung mit Zeitstempel sichtbar.
 
-[regions.json](regions.json) bestimmt die erfassten Suchgebiete. Eingetragen sind München, Berlin, Hamburg und Bad Homburg vor der Höhe (61350) mit je maximal 10 km Radius. Die Webseite verwendet veröffentlichte Messungen für diese Gebiete und filtert nach Radius und Kraftstoff. Eine Messung fragt alle drei Kraftstoffe zusammen ab. Zwischen Aufrufen liegen mindestens 61 Sekunden. Die Umkreissuche bleibt innerhalb des Tankerkönig-Limits von 25 km. [Tankerkönig-API und Nutzungsbedingungen](https://creativecommons.tankerkoenig.de/)
+Die Orts- und PLZ-Suche ist deutschlandweit verfügbar. Jede Preisabfrage erfasst alle drei Kraftstoffe zusammen. Zwischen Tankerkönig-Aufrufen liegen mindestens 61 Sekunden. Die Umkreissuche bleibt innerhalb des Tankerkönig-Limits von 25 km. [Tankerkönig-API und Nutzungsbedingungen](https://creativecommons.tankerkoenig.de/)
 
-Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Außerhalb der konfigurierten Gebiete kann weiterhin ein Ort manuell gewählt werden. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet. SpritRadar merkt sich die ausgewählte Stadt oder GPS-Position im lokalen Speicher des Browsers und lädt sie beim nächsten Besuch ohne neue Standortabfrage. Eine neue Auswahl ersetzt die gespeicherte Position.
+Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet. SpritRadar merkt sich den ausgewählten Ort oder die GPS-Position im lokalen Speicher des Browsers und lädt sie beim nächsten Besuch ohne neue Standortabfrage.
+
+Für selbstständige Preisabrufe von Besuchern lässt sich `server.py` mit eigener persistenter SQLite-Datenbank hinter HTTPS betreiben. Der Preisserver benötigt `TANKERKOENIG_API_KEY` und `SPRITRADAR_WEB_ORIGIN` mit dem genauen Pages-Origin, beispielsweise `https://spritradar.thinkdesigncode.de`. Die Actions-Variable `SPRITRADAR_FUEL_API_URL` verweist auf `https://<preisserver>/api/postcode-fuel`. SpritRadar sendet an diesen Endpunkt erst auf ausdrückliche Anforderung die PLZ, den Umkreis und die Kraftstoffart. Für denselben API-Schlüssel sollte nur eine Abrufstelle aktiv sein, da der Python-Server und GitHub Actions separate Abrufzustände haben. Bei Betrieb des Preisservers die anderen Serverpfade am öffentlichen Proxy sperren.
 
 ## Messarchiv und Prognose
 
@@ -28,7 +30,7 @@ Die Prognose verwendet bis zu 42 Tage beobachteter Zeitreihen und berücksichtig
 
 ## E-Ladestationen
 
-Die Standortdaten kommen aus dem [Ladesäulenregister der Bundesnetzagentur](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html) (CC BY 4.0) und werden gefiltert nach Suchgebiet übernommen. Ohne Belegungsfeed zeigt die Seite Standorte, Ladepunktanzahlen und den Status „Belegung unbekannt“.
+Die Standortdaten kommen deutschlandweit aus dem [Ladesäulenregister der Bundesnetzagentur](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html) (CC BY 4.0). Die Webseite lädt die Registereinträge für das gewählte Gebiet oder den GPS-Umkreis. Ohne Belegungsfeed zeigt sie Standorte, Ladepunktanzahlen und den Status „Belegung unbekannt“.
 
 Für tatsächliche Belegung **`EV_OCPI_URL`** als Actions-Variable oder Secret setzen. Die URL muss einen zur Veröffentlichung freigegebenen **OCPI-2.2-Locations-Feed** mit `status_code: 1000`, `data: [...]` und veröffentlichten Locations liefern. Der Pfad muss der direkte Locations-Endpunkt sein, nicht der Versions- oder Modul-Discovery-Endpunkt. Ein erforderliches OCPI-Token kommt in das optionale Actions-Secret **`EV_OCPI_TOKEN`**. Der Adapter unterstützt `Link: …; rel="next"` auf demselben Host. Nur freigegebene Standorte werden verarbeitet. Registereinträge mit vollständig übereinstimmenden EVSE-IDs werden zusammengeführt. Bei abweichenden oder fehlenden IDs können sich Standorte beider Quellen überschneiden.
 
@@ -36,7 +38,7 @@ Auslastung ist der Anteil der gemeldeten, ladenden EVSEs (`CHARGING`) unter den 
 
 Das Laden-Dashboard zählt einen freien Ladepunkt nur, wenn der Feed ihn als verfügbar meldet. Es berücksichtigt die Leistung der freien Punkte, den gewählten Anbieter und die Belegungsgrenze. Stichproben ab einem Alter von mehr als neun Stunden werden für die zwei freien Stationen ausgeblendet. Die Leistungsgrenzen ≤ 50 kW und ≤ 150 kW sind kumulativ. Aus der Gesamtleistung einer Ladeeinrichtung mit mehreren Ladepunkten wird keine einzelne Ladepunktleistung abgeleitet.
 
-### EnBW-Pilot für 61350 Bad Homburg
+### EnBW-Statusdaten
 
 Für den EnBW-Datenbezug werden ein kostenloses Mobilithek-Nutzerkonto, die Zuordnung zu einer Organisation und die beiden Abonnements [Stammdaten](https://mobilithek.info/offers/907574882292453376) und [Belegungsstatus](https://mobilithek.info/offers/907575401287241728) benötigt. Für den automatischen Bezug im **PULL**-Modus braucht die Organisation ein Maschinenkonto mit Client-Zertifikat. Ein von der Mobilithek ausgestelltes Zertifikat ist kostenlos. Die EnBW-Angebote sind als AFIR-Daten unter CC BY 4.0 ausgewiesen. Unter **Meine Abonnements → API-Spezifikation herunterladen** stehen die konkreten Abrufdetails. Zugangsdaten und private Schlüssel gehören nicht in das Repository. [Mobilithek-FAQ](https://mobilithek.info/help/faq)
 
@@ -46,7 +48,7 @@ Nach Aktivierung der Abonnements lassen sich über **Dateien oder Inhalte** bezo
 python3 enbw_pilot.py --archive <archiv> --static enbw-statisch.json --status enbw-status.json
 ```
 
-Der Pilot akzeptiert nur eindeutig zugeordnete EnBW-EVSE-IDs im Gebiet Bad Homburg. EnBW liefert im dynamischen Feed Änderungen. Nicht enthaltene Ladepunkte gelten je Publikation als unbekannt. Für eine laufende Auswertung des vollständigen Status sind ein initialer Vollstand und eine lückenlose Verarbeitung der Änderungen nötig. Der manuelle Pilot speichert nur normalisierte Statusangaben in `ev-enbw/bad-homburg/`, damit der nächste Pages-Build sie darstellen kann. Auswertungen zum günstigsten Ladezeitfenster benötigen mindestens zwei Zeitfenster mit je sieben Messtagen. Testpublikationen werden abgelehnt. Der automatische Abruf wird erst mit der abonnierten API-Spezifikation und verifizierten Testlieferungen eingerichtet.
+Der Import akzeptiert nur eindeutig zugeordnete EnBW-EVSE-IDs aus dem deutschen Register. EnBW liefert im dynamischen Feed Änderungen. Nicht enthaltene Ladepunkte gelten je Publikation als unbekannt. Für eine laufende Auswertung des vollständigen Status sind ein initialer Vollstand und eine lückenlose Verarbeitung der Änderungen nötig. Der manuelle Import speichert normalisierte Statusangaben in `ev-enbw/de/`, damit der nächste Pages-Build sie darstellen kann. Auswertungen zum günstigsten Ladezeitfenster benötigen mindestens zwei Zeitfenster mit je sieben Messtagen. Testpublikationen werden abgelehnt. Der automatische Abruf erfordert die abonnierte API-Spezifikation und verifizierte Testlieferungen.
 
 ## Lokal starten
 
