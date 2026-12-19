@@ -17,11 +17,12 @@ const state = {
   place: {name: "München", region: "Bayern", lat: 48.1374, lon: 11.5755},
   radius: 5, fuel: "e10", sort: "price", data: null, places: [],
   mode: null, selectedDay: null, loading: false, watching: false, pollSeconds: 300,
-  ev: null, evLimit: 6,
+  ev: null, evLimit: 6, gps: null,
 };
 const viewport = $("map-viewport");
 const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
 let areaRequest, placeRequest, placeTimer, retryTimer, evRequest;
+let gpsRequest = 0;
 let chartCoordinates = [];
 
 function escapeHtml(value) {
@@ -67,8 +68,10 @@ function status(message = "") {
 
 function renderAreaLabels() {
   const {name, region} = state.place;
-  $("area-label").textContent = region && name !== region ? `${name}, ${region}` : name;
-  $("map-area").textContent = name;
+  const place = region && name !== region ? `${name}, ${region}` : name;
+  $("area-label").textContent = pages && state.gps ? `Mein Standort · ${place}` : place;
+  $("map-area").textContent = state.gps ? "Mein Standort" : name;
+  $("map-area").title = name;
   $("station-subtitle").textContent = `${fuelNames[state.fuel]} · Preis pro Liter`;
   $("chart-title").textContent = fuelNames[state.fuel];
 }
@@ -98,10 +101,11 @@ async function loadArea({reset = false} = {}) {
   $("station-list").setAttribute("aria-busy", "true");
   status();
   try {
-    const {lat, lon} = state.place;
-    const data = await getJSON("/api/area", {lat, lon, radius: state.radius, fuel: state.fuel}, controller.signal);
+    const {lat, lon} = state.gps || state.place;
+    const radius = pages && state.gps ? state.place.maxRadius : state.radius;
+    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel}, controller.signal);
     if (controller.signal.aborted) return;
-    state.data = data;
+    state.data = pages && state.gps ? {...data, stations: stationsInRadius(data.stations)} : data;
     setMode(data.mode);
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -256,14 +260,87 @@ async function searchPlaces({acceptSingle = false} = {}) {
   }
 }
 
-function selectPlace(place) {
+function selectPlace(place, gps = null) {
+  cancelGpsRequest();
   state.place = place;
-  $("place-input").value = place.name;
+  state.gps = gps;
+  $("gps").setAttribute("aria-pressed", String(Boolean(gps)));
+  $("place-input").value = gps ? "Mein Standort" : place.name;
   closePlaces();
   updateRadii();
+  renderGpsStatus();
   resetMap();
   loadArea({reset: true});
   if (pages) loadEv();
+}
+
+function distanceKm(a, b) {
+  const radians = (degrees) => degrees * Math.PI / 180;
+  const latitude = Math.sin(radians(b.lat - a.lat) / 2);
+  const longitude = Math.sin(radians(b.lon - a.lon) / 2);
+  const haversine = latitude ** 2 + Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * longitude ** 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(1, haversine)));
+}
+
+function stationsInRadius(stations) {
+  const nearby = state.gps ? stations.map((station) => ({
+    ...station, distance: distanceKm(state.gps, station),
+  })) : stations;
+  return nearby.filter((station) => station.distance <= state.radius);
+}
+
+function renderGpsStatus(message = "") {
+  if (!message && state.gps) {
+    const partial = pages && distanceKm(state.gps, state.place) + state.radius > state.place.maxRadius;
+    message = partial ? "GPS aktiv. Der Suchradius reicht über das erfasste Gebiet hinaus."
+      : "GPS aktiv. Entfernungen werden ab deinem Standort berechnet.";
+  }
+  $("gps-status").textContent = message;
+  $("gps-status").hidden = !message;
+}
+
+function cancelGpsRequest() {
+  if ($("gps").getAttribute("aria-busy") !== "true") return;
+  gpsRequest++;
+  $("gps").removeAttribute("aria-busy");
+  $("gps").disabled = false;
+  renderGpsStatus();
+}
+
+function locate() {
+  closePlaces();
+  if (!window.isSecureContext || !navigator.geolocation) {
+    renderGpsStatus("Standortbestimmung ist in diesem Browser oder auf dieser Seite nicht verfügbar.");
+    return;
+  }
+  const request = ++gpsRequest;
+  $("gps").disabled = true;
+  $("gps").setAttribute("aria-busy", "true");
+  renderGpsStatus("Dein Standort wird ermittelt …");
+  const finish = () => {
+    $("gps").disabled = false;
+    $("gps").removeAttribute("aria-busy");
+  };
+  navigator.geolocation.getCurrentPosition(({coords}) => {
+    if (request !== gpsRequest) return;
+    finish();
+    const gps = {lat: coords.latitude, lon: coords.longitude};
+    if (pages) {
+      const nearest = state.places.map((place) => ({place, km: distanceKm(gps, place)}))
+        .filter(({place, km}) => km <= place.maxRadius).sort((a, b) => a.km - b.km)[0];
+      if (nearest) selectPlace(nearest.place, gps);
+      else renderGpsStatus("Dein Standort liegt außerhalb der erfassten Gebiete. Wähle einen Ort über die Suche.");
+    } else if (gps.lat >= 47 && gps.lat <= 56 && gps.lon >= 5 && gps.lon <= 16) {
+      selectPlace({name: "Mein Standort", ...gps}, gps);
+    } else {
+      renderGpsStatus("Dein Standort liegt außerhalb des unterstützten Suchgebiets in Deutschland.");
+    }
+  }, (error) => {
+    if (request !== gpsRequest) return;
+    finish();
+    renderGpsStatus(error.code === 1 ? "Standortzugriff wurde nicht erlaubt. Du kannst Ort oder PLZ eingeben."
+      : "Der Standort konnte nicht ermittelt werden. Versuche es erneut oder suche nach Ort oder PLZ.");
+  }, {timeout: 10000});
 }
 
 function updateRadii() {
@@ -348,13 +425,15 @@ function renderPins() {
     return `<button class="map-pin ${s.price === best ? "best" : ""}" type="button" data-station="${escapeHtml(s.id)}"
       data-lat="${Number(s.lat)}" data-lon="${Number(s.lon)}" aria-label="${escapeHtml(s.brand)}: ${cost} Euro pro Liter">
       ${icon("local_gas_station")}${cost}</button>`;
-  }).join("");
+  }).join("") + (state.gps
+    ? `<span class="gps-marker" data-lat="${state.gps.lat}" data-lon="${state.gps.lon}" title="Mein Standort" role="img" aria-label="Mein Standort"></span>` : "");
   renderMap();
 }
 
 function resetMap() {
-  map.lat = state.place.lat;
-  map.lon = state.place.lon;
+  const center = state.gps || state.place;
+  map.lat = center.lat;
+  map.lon = center.lon;
   const pixels = Math.max(75, Math.min(viewport.clientWidth, viewport.clientHeight) / 2 - 13);
   const metersPerPixel = state.radius * 1000 / pixels;
   map.zoom = Math.max(7, Math.min(17, Math.log2(156543.03 * Math.cos(map.lat * Math.PI / 180) / metersPerPixel)));
@@ -384,8 +463,10 @@ function renderForecast() {
   const valid = points.filter((p) => p.price !== null);
   const best = valid.reduce((lowest, point) => lowest && lowest.price <= point.price ? lowest : point, null);
   const distinct = best && valid.some((p) => p.price !== best.price);
-  const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose" : "Geschätzter Preisverlauf im Suchgebiet";
-  $("forecast-subtitle").textContent = forecastLabel;
+  const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose" : "Geschätzter Preisverlauf";
+  $("forecast-subtitle").textContent = pages && state.gps
+    ? `${forecastLabel} · Gebiet ${state.place.name} (${state.place.maxRadius} km)`
+    : forecast?.mode === "demo" ? forecastLabel : `${forecastLabel} im Suchgebiet`;
   $("range-key").hidden = !valid.some((p) => p.low !== null);
   $("chart-empty").hidden = Boolean(valid.length);
   $("chart-empty").textContent = state.loading ? "Prognose wird geladen …" : "Für diese Auswahl sind keine Preise verfügbar.";
@@ -538,7 +619,7 @@ function evOccupancy(station) {
 
 function renderEv() {
   const data = state.ev;
-  $("charging-subtitle").textContent = `${state.place.name} · ${state.radius} km Umkreis`;
+  $("charging-subtitle").textContent = `${state.gps ? "Mein Standort" : state.place.name} · ${state.radius} km Umkreis`;
   $("charging-list").replaceChildren();
   $("ev-more").hidden = true;
   if (!data) {
@@ -551,7 +632,8 @@ function renderEv() {
     : `Standortdaten: ${source}. In diesem Gebiet sind noch keine Belegungsdaten verknüpft.`;
   $("charging-status").innerHTML = description;
   const measured = $("ev-only-measured").checked;
-  const stations = data.stations.filter((station) => station.distance <= state.radius && (!measured || station.source === "ocpi"));
+  const stations = stationsInRadius(data.stations).filter((station) => !measured || station.source === "ocpi");
+  if (state.gps) stations.sort((a, b) => (a.source !== "ocpi") - (b.source !== "ocpi") || a.distance - b.distance);
   if (!stations.length) {
     $("charging-list").innerHTML = `<p class="ev-status">${measured ? "Keine Ladestationen mit Belegungsdaten im Suchradius."
       : "Keine Ladestationen im gewählten Suchradius gefunden."}</p>`;
@@ -612,14 +694,17 @@ function showSource() {
 
 $("place-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  cancelGpsRequest();
   searchPlaces({acceptSingle: true});
 });
+$("gps").addEventListener("click", locate);
 $("place-input").addEventListener("focus", () => {
   if (!$("place-results").hidden) return;
   state.results = state.places;
   showPlaces(state.places);
 });
 $("place-input").addEventListener("input", () => {
+  cancelGpsRequest();
   clearTimeout(placeTimer);
   placeRequest?.abort();
   $("place-results").hidden = true;
@@ -663,6 +748,7 @@ document.addEventListener("click", (event) => {
 });
 $("radius").addEventListener("change", (event) => {
   state.radius = Number(event.target.value);
+  renderGpsStatus();
   resetMap();
   loadArea({reset: true});
   state.evLimit = 6;
@@ -766,6 +852,7 @@ async function start() {
       setMode(config.mode);
       state.pollSeconds = config.pollSeconds;
     }
+    $("gps").disabled = false;
   } catch {
     status("Verbindung zum Preisserver fehlgeschlagen.");
   }

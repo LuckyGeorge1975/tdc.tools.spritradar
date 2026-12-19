@@ -47,6 +47,7 @@
           <span class="icon" aria-hidden="true">search</span>
           <input id="place-input" placeholder="Stadt oder PLZ eingeben" value="München" aria-controls="place-results">
           <button type="submit" class="icon-button search-submit" aria-label="Ort suchen" title="Ort suchen"><span class="icon" aria-hidden="true">arrow_forward</span></button>
+          <button type="button" class="icon-button gps-button" id="gps" aria-label="Meinen Standort verwenden" title="Meinen Standort verwenden" aria-pressed="false" disabled><span class="icon" aria-hidden="true">my_location</span><span class="gps-label">GPS</span></button>
         </form>
         <div id="place-results" class="place-results" hidden></div>
       </div>
@@ -68,6 +69,7 @@
           <button type="button" data-fuel="diesel" aria-pressed="false">Diesel</button>
         </div>
       </div>
+      <p class="gps-status" id="gps-status" role="status" hidden></p>
     </section>
 
     <div id="message" class="message" role="status" hidden></div>

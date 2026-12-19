@@ -54,6 +54,10 @@ h1{font-size:clamp(35px,4vw,54px);line-height:1.13;font-weight:800;letter-spacin
 #place-form:focus-within,.select-wrap:focus-within{border-color:#a5b789}
 #place-input{min-width:0;width:100%;border:0;background:transparent;outline:0;font-weight:700;color:var(--ink)}
 .search-submit{width:27px;height:27px;background:transparent}
+.gps-button{display:flex;align-items:center;gap:4px;width:auto;height:30px;padding:0 7px;flex:none;font-size:10px;font-weight:800}
+.gps-button[aria-pressed="true"],.gps-button[aria-pressed="true"]:hover{background:var(--lime)}
+.gps-status{grid-column:1/-1;color:var(--muted);font-size:11px}
+.gps-marker{position:absolute;width:15px;height:15px;border:2px solid #fff;border-radius:50%;background:#2860a2;box-shadow:0 0 0 3px #2860a233;transform:translate(-50%,-50%);z-index:2}
 .select-wrap select{width:100%;height:100%;border:0;background:transparent;font-weight:750;color:var(--ink);outline-offset:0}
 .segments{padding:3px;gap:3px}
 .segments button{height:100%;flex:1;white-space:nowrap;background:transparent;border:0;border-radius:6px;font-size:12px;font-weight:800;padding:0 7px}
@@ -75,6 +79,8 @@ h2{font-size:19px;font-weight:800;letter-spacing:-.034em;line-height:1.18}
 .heading-group p{font-size:11px;color:var(--muted);margin-top:3px}
 .map-area,.sort{display:flex;align-items:center;gap:4px;font-size:11px;font-weight:800;background:#f6f7f1;border:1px solid #edf0e7;border-radius:7px;padding:5px 8px;color:#536246;white-space:nowrap}
 .map-area .icon,.sort .icon{font-size:15px}
+.map-area{min-width:0;max-width:45%}
+#map-area{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .sort select{max-width:100px;border:0;background:transparent;outline-offset:0;font-size:11px;font-weight:800}
 .map{position:relative;height:310px;overflow:hidden;border-radius:0 0 15px 15px;background:#e8ede2;border-top:1px solid var(--line);isolation:isolate}
 .map-viewport,.tiles,.pins{position:absolute;inset:0}
@@ -183,6 +189,7 @@ dialog::backdrop{background:#20291c77}
   .forecast-grid{grid-template-columns:minmax(170px,.8fr) minmax(0,2fr);gap:12px}
 }
 @media(max-width:590px){
+  .gps-label{display:none}
   .top-inner{display:flex;justify-content:space-between}
   .topbar nav{display:none}
   .brand{font-size:21px}

@@ -10,7 +10,9 @@ Tankstellenpreise, Preisänderungen, eine lokale 7-Tage-Prognose und E-Ladestati
 
 Der Schlüssel wird nur an den Sammelprozess im Workflow übergeben. Er gelangt weder in die Webseite noch in das Messarchiv. Ohne Schlüssel oder erste erfolgreiche Abfrage zeigt das betroffene Gebiet beschriftete Beispielpreise. Nach einem fehlerhaften Abruf bleiben die letzten erfolgreichen Messungen mit Zeitstempel sichtbar.
 
-[regions.json](regions.json) bestimmt die erfassten Suchgebiete. Als Startgebiete sind München, Berlin und Hamburg mit je maximal 10 km Radius eingetragen. Innerhalb des veröffentlichten Gebiets lässt sich der Radius auf der Seite eingrenzen. Bei GitHub Pages können nur die konfigurierten Gebiete ausgewählt werden. Weitere Regionen erhöhen die Abrufdauer, da zwischen Anfragen an Tankerkönig mindestens 61 Sekunden liegen. Für eine großflächige oder großvolumige Erfassung müssen die Bedingungen des Datenanbieters berücksichtigt werden.
+[regions.json](regions.json) bestimmt die erfassten Suchgebiete. Eingetragen sind München, Berlin, Hamburg und Bad Homburg vor der Höhe (61350) mit je maximal 10 km Radius. Innerhalb des veröffentlichten Gebiets lässt sich der Radius auf der Seite eingrenzen. Bei GitHub Pages können nur die konfigurierten Gebiete ausgewählt werden. Weitere Regionen erhöhen die Abrufdauer, da zwischen Anfragen an Tankerkönig mindestens 61 Sekunden liegen. Für eine großflächige oder großvolumige Erfassung müssen die Bedingungen des Datenanbieters berücksichtigt werden.
+
+Die GPS-Schaltfläche neben der Ortssuche verwendet nach Freigabe den Standort des Geräts. In GitHub Pages werden die Entfernungen zu den veröffentlichten Tank- und Ladestationen im Browser berechnet. Außerhalb der konfigurierten Gebiete kann weiterhin ein Ort manuell gewählt werden. Die Prognose im GPS-Modus gilt für das zugeordnete Messgebiet.
 
 ## Messarchiv und Prognose
 
