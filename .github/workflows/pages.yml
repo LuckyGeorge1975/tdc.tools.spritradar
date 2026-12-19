@@ -5,9 +5,13 @@ on:
     branches: [main]
   schedule:
     - cron: '17 4,10,15,20 * * *'
-    - cron: '17,47 7,19 * * *'
+    - cron: '37 3 * * *'
   workflow_dispatch:
     inputs:
+      collect_fuel:
+        description: 'Tankerkönig-Preise ausdrücklich abrufen. Eine angegebene PLZ löst ebenfalls einen Abruf aus.'
+        type: boolean
+        default: false
       postcode:
         description: 'Optional: deutsche PLZ für den Preisabruf. Leer = konfigurierte Gebiete.'
         type: string
@@ -21,7 +25,6 @@ concurrency:
 
 jobs:
   collect:
-    if: github.event_name != 'schedule' || github.event.schedule == '17 4,10,15,20 * * *' || vars.TANKERKOENIG_SCHEDULED_COLLECTION == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     permissions:
@@ -43,7 +46,7 @@ jobs:
             git rev-parse FETCH_HEAD > "$RUNNER_TEMP/spritradar-history-parent"
           fi
       - name: Collect eligible fuel measurements
-        if: github.event_name == 'workflow_dispatch' || (github.event.schedule == '17,47 7,19 * * *' && vars.TANKERKOENIG_SCHEDULED_COLLECTION == 'true')
+        if: github.event_name == 'workflow_dispatch' && (inputs.collect_fuel || inputs.postcode != '')
         env:
           TANKERKOENIG_API_KEY: ${{ secrets.TANKERKOENIG_API_KEY }}
           REQUEST_POSTCODE: ${{ inputs.postcode }}
@@ -56,20 +59,16 @@ jobs:
           fi
           python -u publish.py "${args[@]}"
           .github/scripts/persist-archive.sh
-      - name: Collect charging data and build
+      - name: Collect charging data
+        if: github.event_name != 'schedule' || github.event.schedule == '17 4,10,15,20 * * *'
         env:
           EV_OCPI_URL: ${{ secrets.EV_OCPI_URL || vars.EV_OCPI_URL }}
           EV_OCPI_TOKEN: ${{ secrets.EV_OCPI_TOKEN }}
+        run: python -u publish.py --archive "$RUNNER_TEMP/spritradar-archive" --collect-ev
+      - name: Reconcile archived prices and build forecast
+        env:
           SPRITRADAR_FUEL_API_URL: ${{ vars.SPRITRADAR_FUEL_API_URL }}
-          COLLECT_EV: ${{ github.event_name != 'schedule' || github.event.schedule == '17 4,10,15,20 * * *' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          args=(--archive "$RUNNER_TEMP/spritradar-archive" --site "$RUNNER_TEMP/spritradar-site")
-          if [[ "$COLLECT_EV" == true ]]; then
-            args+=(--collect-ev)
-          fi
-          python -u publish.py "${args[@]}"
+        run: python -u publish.py --archive "$RUNNER_TEMP/spritradar-archive" --site "$RUNNER_TEMP/spritradar-site"
       - name: Persist measurements
         run: .github/scripts/persist-archive.sh
       - name: Upload Pages artifact

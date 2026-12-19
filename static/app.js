@@ -636,7 +636,8 @@ function renderForecast() {
   const valid = points.filter((p) => p.price !== null);
   const best = valid.reduce((lowest, point) => lowest && lowest.price <= point.price ? lowest : point, null);
   const distinct = best && valid.some((p) => p.price !== best.price);
-  const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose" : "Geschätzter Preisverlauf";
+  const forecastLabel = forecast?.mode === "demo" ? "Beispielprognose"
+    : forecast?.mode === "baseline" ? "Fortschreibung des letzten Messwerts" : "Geschätzter Preisverlauf";
   $("forecast-subtitle").textContent = pages && state.gps
     ? `${forecastLabel} · Gebiet ${state.place.name} (${state.place.maxRadius} km)`
     : forecast?.mode === "demo" ? forecastLabel : `${forecastLabel} im Suchgebiet`;
@@ -646,11 +647,11 @@ function renderForecast() {
   const cardLabel = state.view === "tanken" ? "Niedrigster erwarteter Preis · 7 Tage"
     : distinct ? "Günstigster Prognosetag" : "Prognosebasis";
   $("best-day").innerHTML = best ? `<div class="best-label">${icon("show_chart")}${cardLabel}</div>
-    <div class="best-date">${distinct ? `${dayName.format(localDate(best))}, ${dateLabel.format(localDate(best))}` : "Aktueller Median"}</div>
+    <div class="best-date">${distinct ? `${dayName.format(localDate(best))}, ${dateLabel.format(localDate(best))}` : "Letzter gemessener Median"}</div>
     <strong class="best-price">${precise.format(best.price)} <small>€ / l</small></strong>
     <p>${distinct ? `Niedrigster geschätzter ${fuelNames[state.fuel]}-Preis der kommenden sieben Tage.`
       : forecast.mode === "history" ? "Die geschätzten Tagespreise liegen auf demselben Niveau."
-        : "Bis genug Messwerte vorliegen, wird der aktuelle Median fortgeschrieben."}</p>`
+        : "Der letzte gemessene Median wird für alle sieben Tage fortgeschrieben."}</p>`
     : `<div class="best-label">${icon("show_chart")}${state.view === "tanken" ? cardLabel : "Ausblick"}</div><div class="best-date">${state.loading ? "Prognose lädt …" : "Keine Prognose verfügbar"}</div>
     <p>Die Prognose benötigt verfügbare Preise im gewählten Gebiet.</p>`;
   $("chart-dates").innerHTML = points.map((point, index) => {
@@ -756,11 +757,14 @@ function selectDay(index) {
 }
 
 function showMethod() {
-  const mode = state.data?.forecast.mode;
+  const forecast = state.data?.forecast;
+  const mode = forecast?.mode;
   const description = mode === "demo" ? "Die Beispieldaten zeigen, wie ein siebentägiger Verlauf aussehen kann. Die angezeigten Preise und Preisänderungen sind illustrativ."
-    : mode === "history" ? `Die Schätzung kombiniert den letzten Median im Suchgebiet mit Wochentagsmustern aus ${state.data.forecast.historyDays} qualifizierten Messtagen. Die Schätzspanne orientiert sich an der beobachteten Streuung.`
-      : "Bei weniger als sieben qualifizierten Messtagen wird der aktuelle Median für alle sieben Tage fortgeschrieben.";
+    : mode === "history" ? `Die Schätzung kombiniert den letzten Median im Suchgebiet mit Wochentagsmustern aus ${forecast.historyDays} qualifizierten Messtagen. Die Schätzspanne orientiert sich an den beobachteten Abweichungen.`
+    : pages ? "SpritRadar schreibt den letzten gemessenen Median fort. Wochentagsmuster fließen erst ein, wenn sie sich im Vergleich mit früheren Messungen bewähren."
+    : "Der zuletzt gemessene Median wird für alle sieben Tage fortgeschrieben.";
   showDialog("So entsteht die Prognose", `<div class="dialog-copy"><p>${description}</p>
+    ${forecast?.importedDays ? '<p class="dialog-note">Ein Teil der täglichen Preisstände wurde aus historischen Preisänderungen rekonstruiert. <a href="https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data" target="_blank" rel="noopener">Tankerkönig-Historienarchiv</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a></p>' : ''}
     <p class="dialog-note">Ein Preiswechsel wird beim Abruf erfasst. Der angezeigte Zeitpunkt kann von der tatsächlichen Umstellungszeit an der Tankstelle abweichen.</p></div>`);
 }
 

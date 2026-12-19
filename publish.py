@@ -20,6 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from server import (BERLIN, FUELS, REGION_INTERVAL, REQUEST_SPACING, ROOT, STATIC,
                     TankerkoenigPaused, area, postcodes, tank_stations)
+from tankerkoenig_csv import historical_samples
 
 RADII = (2, 5, 10, 15, 25)
 REGISTER = "https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html"
@@ -346,45 +347,92 @@ def collect_ev(root):
     return errors
 
 
-def region_forecast(history, stations, fuel, now):
-    today = datetime.fromtimestamp(now, BERLIN).date()
-    current = {row["id"]: row["price"] for row in stations if row["price"] is not None}
-    baseline = statistics.median(current.values()) if current else None
-    samples = {}
+def reconcile_prices(entries):
+    snapshots = defaultdict(dict)
+    for entry in entries:
+        rows = snapshots[entry["observed"]]
+        for row in entry["rows"]:
+            rows[row["id"]] = dict(row, **{fuel: price(row, fuel) for fuel in FUELS})
+    return [dict(observed=observed, rows=list(rows.values()))
+            for observed, rows in sorted(snapshots.items())]
+
+
+def daily_prices(history, station_ids, fuel, today):
+    samples = defaultdict(lambda: defaultdict(dict))
+    earliest = max(RULE_DATE, today - timedelta(days=42))
     for snapshot in history:
-        when = datetime.fromtimestamp(snapshot["observed"], BERLIN)
-        day = when.date()
-        if day >= today or day < max(RULE_DATE, today - timedelta(days=42)):
+        day = datetime.fromtimestamp(snapshot["observed"], BERLIN).date()
+        if not earliest <= day < today:
             continue
         for station in snapshot["rows"]:
             ident = station["id"]
             amount = station.get(fuel)
-            if ident in current and amount is not None:
-                samples.setdefault(day, {}).setdefault(ident, {})[snapshot["observed"]//3600] = amount-current[ident]
+            if ident in station_ids:
+                samples[day][ident][snapshot["observed"] // 3600] = amount
     qualified = {}
     for day, by_station in samples.items():
-        observations = [statistics.median(v.values()) for v in by_station.values() if len(v) >= 2]
-        if len(observations) >= max(1, math.ceil(len(current) / 2)):
+        available = [[value for value in hours.values() if value is not None] for hours in by_station.values()]
+        observations = [statistics.median(values) for values in available if len(values) >= 2]
+        if len(observations) >= max(1, math.ceil(len(station_ids) / 2)):
             qualified[day] = statistics.median(observations)
-    history_ready = len(qualified) >= 7 and baseline is not None
-    reference = statistics.median(qualified.values()) if history_ready else 0
-    spread = statistics.median(abs(value - reference) for value in qualified.values()) if history_ready else 0
+    return qualified
+
+
+def weekday_offsets(levels):
+    weekday_levels = defaultdict(list)
+    for day, value in levels:
+        weekday_levels[day.weekday()].append(value)
+    if len(weekday_levels) < 7 or any(len(values) < 2 for values in weekday_levels.values()):
+        return {}
+    reference = statistics.median(value for _, value in levels)
+    return {day: (statistics.median(values) - reference) * .65 for day, values in weekday_levels.items()}
+
+
+def forecast_validation(levels):
+    errors = defaultdict(list)
+    baseline_errors = defaultdict(list)
+    for i, (origin, median) in enumerate(levels):
+        offsets = weekday_offsets(levels[:i + 1])
+        if not offsets:
+            continue
+        for day, observed in levels[i + 1:]:
+            if (day - origin).days > 7:
+                break
+            estimate = median + offsets[day.weekday()] - offsets[origin.weekday()]
+            errors[day].append(abs(observed - estimate))
+            baseline_errors[day].append(abs(observed - median))
+    if len(errors) < 7:
+        return None
+    return dict(days=len(errors), mae=statistics.mean(map(statistics.mean, errors.values())),
+                baselineMae=statistics.mean(map(statistics.mean, baseline_errors.values())))
+
+
+def region_forecast(history, stations, fuel, now, csv_history=()):
+    today = datetime.fromtimestamp(now, BERLIN).date()
+    current = {row["id"]: row["price"] for row in stations if row["price"] is not None}
+    baseline = statistics.median(current.values()) if current else None
+    imported = daily_prices(csv_history, current, fuel, today)
+    live = daily_prices(history, current, fuel, today)
+    levels = sorted((imported | live).items())
+    validation = forecast_validation(levels)
+    offsets = weekday_offsets(levels) if validation and validation["mae"] < validation["baselineMae"] else {}
+    last_measurement = datetime.fromtimestamp(history[-1]["observed"], BERLIN).date() if history else today
     result = []
     for index in range(7):
         day = today + timedelta(days=index + 1)
         estimate, margin = baseline, None
-        if history_ready:
-            weekday = [value for date, value in qualified.items() if date.weekday() == day.weekday()]
-            if weekday:
-                estimate += (statistics.median(weekday) - reference) * .65
-            margin = max(.012, spread) + index * .003
+        if offsets:
+            estimate += offsets[day.weekday()] - offsets[last_measurement.weekday()]
+            margin = max(.012, validation["mae"]) + index * .003
         result.append(dict(date=day.isoformat(), price=round(estimate, 3) if estimate is not None else None,
                            low=round(estimate-margin, 3) if margin is not None else None,
                            high=round(estimate+margin, 3) if margin is not None else None))
-    return dict(mode="history" if history_ready else "baseline", historyDays=len(qualified), points=result)
+    imported_days = len(imported.keys() - live.keys())
+    return dict(mode="history" if offsets else "baseline", historyDays=len(levels), importedDays=imported_days,
+                validation=validation, generatedAt=now, points=result)
 
 
-def fuel_site(region, entries, now):
+def fuel_site(region, entries, now, csv_history=()):
     if not entries:
         return {radius: {fuel: area({
             "lat":[region["lat"]], "lon":[region["lon"]], "radius":[radius], "fuel":[fuel]
@@ -415,7 +463,7 @@ def fuel_site(region, entries, now):
         for radius, fuels in result.items():
             visible = [row for row in rows if row["distance"] <= radius]
             fuels[fuel] = dict(mode="snapshot", stations=visible, updated=snapshot["observed"],
-                               forecast=region_forecast(entries, visible, fuel, now))
+                               forecast=region_forecast(entries, visible, fuel, now, csv_history))
     return result
 
 
@@ -469,7 +517,7 @@ def publish_charging_tiles(destination, stations):
     return sorted(tiles)
 
 
-def build(root, destination, regions):
+def build(root, destination, regions, csv_directory=None):
     shutil.copytree(STATIC, destination, dirs_exist_ok=True)
     page = destination / "index.html"
     page.write_text(page.read_text().replace('name="spritradar-mode" content="server"',
@@ -480,6 +528,15 @@ def build(root, destination, regions):
     register_path = root / "ev-register.json.gz"
     register = load(register_path) if register_path.exists() else {"regions":{}}
     now = int(time.time())
+    archives = {region["id"]: reconcile_prices(readings(root, "fuel", region["id"], now)) for region in regions}
+    csv_history = []
+    if csv_directory is not None:
+        station_ids = {row["id"] for entries in archives.values() if entries for row in entries[-1]["rows"]}
+        today = datetime.fromtimestamp(now, BERLIN).date()
+        start = max(RULE_DATE, today - timedelta(days=42))
+        csv_history = historical_samples(csv_directory, station_ids, start, today)
+    print(f"Preisabgleich: {sum(map(len, archives.values()))} archivierte Messungen in "
+          f"{sum(bool(entries) for entries in archives.values())} Gebieten. Berechne Sieben-Tage-Ausblicke.")
     nationwide = None
     if "stations" in register:
         enbw = readings(root, "ev-enbw", "de", now) or readings(root, "ev-enbw", "bad-homburg", now)
@@ -496,7 +553,7 @@ def build(root, destination, regions):
     ))
     for region in regions:
         ident = region["id"]
-        archive = readings(root, "fuel", ident, now)
+        archive = archives[ident]
         if nationwide is not None:
             charging = stations_near(nationwide, region)
         else:
@@ -506,7 +563,7 @@ def build(root, destination, regions):
             charging = ev_site(samples, sites, now, enbw)
         dump(destination / "data" / "ev" / f"{ident}.json", dict(stations=charging,
              hasFeed=any(row["source"] != "register" for row in charging), registerUpdated=register.get("observed")))
-        for radius, fuels in fuel_site(region, archive, now).items():
+        for radius, fuels in fuel_site(region, archive, now, csv_history).items():
             dump(destination / "data" / ident / f"{radius}.json", fuels)
 
 
@@ -514,6 +571,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--site", type=Path)
+    parser.add_argument("--csv-history", type=Path, help="Lokales Tankerkönig-Historienarchiv zur Prognose verwenden")
     parser.add_argument("--collect", action="store_true")
     parser.add_argument("--collect-fuel", action="store_true")
     parser.add_argument("--collect-ev", action="store_true")
@@ -522,6 +580,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (args.site or args.collect or args.collect_fuel or args.collect_ev):
         parser.error("--site oder eine Abrufoption ist erforderlich")
+    if args.csv_history and not (args.site and (args.csv_history / "prices").is_dir()):
+        parser.error("--csv-history benötigt --site und ein Archivverzeichnis mit dem Unterordner prices.")
     args.archive.mkdir(parents=True, exist_ok=True)
     regions = load_regions()
     errors = 0
@@ -534,6 +594,6 @@ if __name__ == "__main__":
     if args.collect or args.collect_ev:
         errors += collect_ev(args.archive)
     if args.site:
-        build(args.archive, args.site, publish_regions(args.archive, regions))
+        build(args.archive, args.site, publish_regions(args.archive, regions), args.csv_history)
     if errors:
         print(f"::warning::{errors} Datenabruf(e) fehlgeschlagen. Vorhandene Messwerte wurden beibehalten.")

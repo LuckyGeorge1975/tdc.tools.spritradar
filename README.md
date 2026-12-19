@@ -8,7 +8,7 @@ Die App startet im Reiter **Tanken** mit dem günstigsten gemessenen Preis und d
 
 1. In **Settings → Pages → Build and deployment → Source** den Eintrag **GitHub Actions** wählen.
 2. In **Settings → Secrets and variables → Actions** das Repository-Secret **`TANKERKOENIG_API_KEY`** mit dem persönlichen Schlüssel von [Tankerkönig](https://onboarding.tankerkoenig.de/) anlegen.
-3. Unter **Actions → SpritRadar Pages → Run workflow** den Preisabruf starten. Über das Feld **postcode** lässt sich eine beliebige deutsche PLZ auswählen. Der Lauf ruft für diese PLZ einmalig alle drei Kraftstoffe im Umkreis bis 10 km ab und veröffentlicht die erfolgreiche Messung. Ist das Feld leer, bearbeitet der Lauf die vier Gebiete aus [regions.json](regions.json). Änderungen auf `main` veröffentlichen vorhandene Messungen ohne neuen Tankerkönig-Abruf.
+3. Unter **Actions → SpritRadar Pages → Run workflow** eine deutsche PLZ in **postcode** eintragen oder **collect_fuel** für die vier Gebiete aus [regions.json](regions.json) auswählen. Der Lauf erfasst alle drei Kraftstoffe im Umkreis bis 10 km und veröffentlicht erfolgreiche Messungen. Ein manueller Lauf mit leerer PLZ und deaktiviertem **collect_fuel** veröffentlicht die bereits vorhandenen Preise.
 
 Verwende einen eigenen persönlichen API-Schlüssel. GitHub gibt ihn nur an den Schritt für den Preisabruf weiter. Auf Pages werden echte Preise pro veröffentlichtem Messgebiet angezeigt. Bei neuen Orten ohne Messung meldet die App den fehlenden Preisstand. Nach einem fehlerhaften Abruf bleibt die letzte erfolgreiche Messung mit Zeitstempel sichtbar.
 
@@ -20,13 +20,23 @@ Für selbstständige Preisabrufe von Besuchern lässt sich `server.py` mit eigen
 
 ## Messarchiv und Prognose
 
-Preisabrufe starten standardmäßig manuell per **Run workflow**. Tankerkönig sieht für Websites anlassbezogene Abfragen vor und rät von regelmäßigen Abrufen ohne ausdrückliche Auslösung durch Nutzer ab. Je Gebiet liegt zwischen zwei Abrufversuchen ein **rollierender Abstand von mindestens zwölf Stunden**, auch bei einem API-Fehler. Der Workflow schreibt die Abrufreservierung vor der Anfrage in den Branch **`data-history`**. Dadurch gilt der Abstand auch nach Abbruch, Wiederholung oder Neustart.
+Preisabrufe starten auf ausdrückliche Anforderung per **Run workflow**. Je Gebiet liegt zwischen zwei Abrufversuchen ein **rollierender Abstand von mindestens zwölf Stunden**, auch bei einem API-Fehler. Der Workflow schreibt die Abrufreservierung vor der Anfrage in den Branch **`data-history`**. Dadurch gilt der Abstand auch nach Abbruch, Wiederholung oder Neustart. [Tankerkönig-API und Nutzungsbedingungen](https://creativecommons.tankerkoenig.de/)
 
-Wenn Tankerkönig zeitgesteuerte Abrufe für den konkreten Einsatz zulässt, aktiviert die Actions-Variable `TANKERKOENIG_SCHEDULED_COLLECTION=true` zwei tägliche Abruffenster ab 07:17 und 19:17 UTC. Jeweils um :47 prüft ein weiterer Lauf nur, welche Gebiete inzwischen fällig sind. Die Zwölf-Stunden-Sperre hat Vorrang. GitHub kann geplante Läufe verzögern oder auslassen. Die bestehenden Ladepunkt-Läufe um 04:17, 10:17, 15:17 und 20:17 UTC nutzen die bereits archivierten Kraftstoffpreise.
+Der tägliche GitHub-Lauf um **03:37 UTC** liest das vorhandene Messarchiv, gleicht Preise für dieselbe Tankstelle und denselben Messzeitpunkt ab, berechnet die nächsten sieben Tage neu und veröffentlicht den Stand auf GitHub Pages. Der Zeitstempel der letzten echten Preismessung bleibt separat sichtbar. GitHub kann geplante Läufe verzögern oder auslassen. Auch Builds nach Änderungen auf `main` und die Ladepunkt-Läufe verwenden vorhandene Kraftstoffmessungen.
 
 Jede erfolgreiche Messung wird auf `data-history` als komprimierte JSON-Datei mit UTC-Zeitpunkt gespeichert. Das Archiv ist ebenso öffentlich wie das Repository. Einzelne fehlende Preise bleiben leer. Eine Preisänderung erhält die Uhrzeit der ersten Stichprobe mit dem veränderten Preis. Die letzten zwölf verfügbaren Stichproben einer Tankstelle können in ihrem Detailfenster eingesehen werden.
 
-Die Prognose verwendet bis zu 42 Tage beobachteter Zeitreihen und berücksichtigt für den Vergleich nur Daten aus dem aktuellen Preisregime ab 1. April 2026. Mindestens zwei unterschiedliche Messstunden je Station und Tag sowie Daten für mindestens die Hälfte der aktuell bepreisten Stationen machen einen Gebietstag qualifiziert. Ab sieben qualifizierten Tagen wird ein Wochentagseffekt aus den relativen Tagesmedianen geschätzt. Bis dahin wird der letzte Median fortgeschrieben. Die modellierte Schätzspanne orientiert sich an der beobachteten Streuung. Sie ist kein statistisches Konfidenzintervall.
+Die Prognose verwendet bis zu 42 Tage und berücksichtigt für den Vergleich Daten ab dem 1. April 2026. Ein Gebietstag zählt, wenn für mindestens die Hälfte der bepreisten Stationen mindestens zwei unterschiedliche Messstunden vorliegen. Für das Wochentagsmodell müssen je Wochentag mindestens zwei qualifizierte Tage als Lernbasis dienen. Der tägliche Lauf prüft an mindestens sieben späteren, qualifizierten Tagen, ob das Modell für Ausblicke bis sieben Tage den mittleren absoluten Fehler gegenüber der Median-Fortschreibung senkt. Ohne diesen Nachweis schreibt SpritRadar den letzten gemessenen Median fort. Die modellierte Schätzspanne orientiert sich am Fehler im zeitlich getrennten Vergleich.
+
+### Historische Tankerkönig-CSV-Dateien
+
+Nach Freischaltung können heruntergeladene Tagesdateien unter `prices/JJJJ/MM/JJJJ-MM-TT-prices.csv` für einen lokalen Testbuild eingelesen werden. Der Import ordnet die Preisänderungen über `station_uuid` bereits gemessenen Tankstellen zu. Er rekonstruiert Preisstände um 08:00 und 18:00 Uhr deutscher Ortszeit aus den jeweils bis dahin bekannten Änderungen. Nach fehlenden Tagesdateien beginnt die Rekonstruktion erneut. Ein Preis ohne neue Meldung wird bis zu 48 Stunden fortgeführt. Qualifizierte eigene Messungen haben für denselben Tag Vorrang. CSV-Daten fließen in die Prognose ein. Preislisten, Messzeitpunkte der Live-Daten und öffentliche Archivdateien werden dadurch nicht ergänzt.
+
+```sh
+python3 publish.py --archive <spritradar-archiv> --site <testausgabe> --csv-history <tankerkönig-ordner>
+```
+
+Der öffentliche GitHub-Lauf verwendet bis zur Freischaltung und Prüfung der Archivlieferungen das SpritRadar-Messarchiv. Historische CSV-Dateien und Zugangsdaten gehören nicht in dieses öffentliche Repository. Tankerkönig veröffentlicht das Historienarchiv unter CC BY-NC-SA 4.0. [Tankerkönig-Historienarchiv](https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data)
 
 ## E-Ladestationen
 
