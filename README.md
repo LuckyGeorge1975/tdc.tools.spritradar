@@ -2,6 +2,8 @@
 
 Tankstellenpreise, Preisänderungen, eine lokale 7-Tage-Prognose und E-Ladestationen für Desktop und Mobilgeräte.
 
+Die App startet im Reiter **Tanken** mit dem günstigsten gemessenen Preis und dem niedrigsten erwarteten Preis der 7-Tage-Prognose. **Laden** zeigt bis zu zwei passende freie Ladestationen nach Entfernung und das günstigste beobachtete Belegungsfenster. **Übersicht** enthält Karte, Stationslisten und Detaildaten. Die Einstellungen speichern Ladeanbieter, bevorzugten Kraftstoff, Mindestladeleistung und maximale Belegung im Browser. Das Zurücksetzen stellt die Standardwerte wieder her und behält den gewählten Standort.
+
 ## GitHub Pages einrichten
 
 1. In **Settings → Pages → Build and deployment → Source** den Eintrag **GitHub Actions** wählen.
@@ -31,6 +33,8 @@ Die Standortdaten kommen aus dem [Ladesäulenregister der Bundesnetzagentur](htt
 Für tatsächliche Belegung **`EV_OCPI_URL`** als Actions-Variable oder Secret setzen. Die URL muss einen zur Veröffentlichung freigegebenen **OCPI-2.2-Locations-Feed** mit `status_code: 1000`, `data: [...]` und veröffentlichten Locations liefern. Der Pfad muss der direkte Locations-Endpunkt sein, nicht der Versions- oder Modul-Discovery-Endpunkt. Ein erforderliches OCPI-Token kommt in das optionale Actions-Secret **`EV_OCPI_TOKEN`**. Der Adapter unterstützt `Link: …; rel="next"` auf demselben Host. Nur freigegebene Standorte werden verarbeitet. Registereinträge mit vollständig übereinstimmenden EVSE-IDs werden zusammengeführt. Bei abweichenden oder fehlenden IDs können sich Standorte beider Quellen überschneiden.
 
 Auslastung ist der Anteil der gemeldeten, ladenden EVSEs (`CHARGING`) unter den eindeutig als ladend oder frei (`AVAILABLE`) gemeldeten EVSEs. Sonstige Zustände werden separat gezählt. Für die günstigste beobachtete Uhrzeit werden Stichproben mit mindestens 75 % eindeutigen Zuständen in lokale Drei-Stunden-Fenster eingeteilt. Der Vergleich benötigt mindestens zwei Fenster mit je drei unterschiedlichen Messtagen. Angezeigt wird das Fenster mit der geringsten mittleren Belegung unter den erfassten Zeitfenstern. Die Anzeige nennt den letzten Stichprobenzeitpunkt und schätzt keine unbeobachteten Stunden. Standort- und Statusdaten dürfen nur in das öffentliche Archiv übernommen werden, soweit der Anbieter ihre Weiterveröffentlichung erlaubt.
+
+Das Laden-Dashboard zählt einen freien Ladepunkt nur, wenn der Feed ihn als verfügbar meldet. Es berücksichtigt die Leistung der freien Punkte, den gewählten Anbieter und die Belegungsgrenze. Stichproben ab einem Alter von mehr als neun Stunden werden für die zwei freien Stationen ausgeblendet. Die Leistungsgrenzen ≤ 50 kW und ≤ 150 kW sind kumulativ. Aus der Gesamtleistung einer Ladeeinrichtung mit mehreren Ladepunkten wird keine einzelne Ladepunktleistung abgeleitet.
 
 ## Lokal starten
 

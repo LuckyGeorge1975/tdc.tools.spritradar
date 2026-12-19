@@ -245,3 +245,65 @@ dialog::backdrop{background:#20291c77}
   .ev-card:nth-child(even){border-left:0}
   .ev-filter{font-size:10px}
 }
+
+.top-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.topbar nav button,.settings-button{border:1px solid transparent;border-radius:8px;background:transparent;color:#d0d6c6;font-weight:800;font-size:13px;padding:8px 13px}
+.topbar nav button:hover,.topbar nav button[aria-selected="true"],.settings-button:hover{background:#35412e;color:#f7faec}
+.topbar nav button[aria-selected="true"]{color:var(--lime)}
+.settings-button{border-color:#56604c;color:#f0f3e7;padding:5px 8px;font-size:11px;white-space:nowrap}
+.view-intro{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-bottom:18px}
+.view-context{margin-top:5px;color:var(--muted);font-size:13px}
+.metric-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.metric-card,.metric-slot>.best-day{min-height:188px;padding:18px 20px}
+.metric-label{display:flex;align-items:center;gap:7px;line-height:1.35;color:#465b33;font-size:12px;font-weight:800;letter-spacing:0}
+.metric-label .icon{font-size:18px}
+.metric-value{display:block;color:var(--ink);font-weight:800;font-size:clamp(25px,4vw,47px);line-height:1.12;letter-spacing:-.05em;margin:8px 0}
+.metric-value small{font-size:14px;letter-spacing:0}
+.metric-empty{font-weight:800;font-size:clamp(17px,2.4vw,23px);line-height:1.28;margin:10px 0 5px}
+.metric-meta{color:var(--muted);font-size:12px}
+.metric-meta+.metric-meta{margin-top:4px}
+.fuel-current{background:#f0f6e5}
+.metric-slot{min-width:0;display:grid}
+.metric-detail{display:inline-flex;align-items:center;gap:4px;padding:4px 0;border:0;background:transparent;color:#465b33;font-size:12px;font-weight:800;margin-top:8px}
+.metric-detail:hover{text-decoration:underline}
+.metric-detail .icon{font-size:15px}
+#view-tanken .forecast-grid{grid-template-columns:1fr}
+#view-tanken .forecast,#view-laden .charging-time{width:min(100%,920px);margin:18px auto 0}
+#view-tanken .chart-body{height:clamp(145px,19vh,200px)}
+.charging-time{padding:18px 20px;text-align:center}
+.charging-time .metric-label{justify-content:center}
+#view-tanken .filters,#view-laden .filters{margin:18px 0 0}
+main[data-view="laden"]>#message{display:none}
+.settings-fields{display:grid;grid-template-columns:1fr;gap:6px;padding:15px 17px}
+.settings-fields label{color:#465b33;font-size:12px;font-weight:800}
+.settings-fields input,.settings-fields select{min-width:0;width:100%;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:#f8f9f4;margin-bottom:5px}
+.settings-actions{display:flex;justify-content:space-between;gap:10px;padding:0 17px 17px}
+.settings-actions button{padding:7px 11px;border:0;border-radius:7px;background:var(--green-soft);font-weight:800}
+.settings-actions button[value="save"]{background:var(--lime)}
+#power-field .segments button{padding-inline:3px}
+#view-uebersicht #overview-freshness{flex:none}
+@media(max-width:590px){
+  .top-inner{display:grid;grid-template-columns:1fr auto;height:auto;padding-top:10px;gap:7px}
+  .topbar nav{display:grid;grid-column:1/-1;grid-row:2;grid-template-columns:repeat(3,1fr);gap:4px;padding-bottom:7px}
+  .topbar nav button{padding:7px 4px}
+  .top-actions{grid-column:2;grid-row:1;gap:4px}
+  .mode{font-size:9px;padding:4px 5px;gap:4px}
+  .settings-button{padding:4px;font-size:10px}
+  .brand{font-size:17px}
+  .brand-icon{width:26px;height:26px;margin-right:5px}
+  .brand-icon .icon{font-size:17px}
+  .view-intro{align-items:flex-start;margin-bottom:12px}
+  .view-intro .freshness{margin-top:0}
+  .view-context{font-size:11px}
+  .metric-grid{gap:8px}
+  .metric-card,.metric-slot>.best-day{padding:11px;min-height:158px}
+  .metric-label,.metric-meta,.metric-detail{font-size:10px}
+  .metric-empty{font-size:16px}
+  .metric-label .icon{font-size:14px}
+  .metric-slot .best-price{font-size:clamp(26px,8vw,36px)}
+  .metric-slot .best-date{font-size:15px}
+  .metric-slot .best-day p{font-size:10px}
+  #fuel-freshness .freshness{gap:4px}
+  #fuel-freshness .freshness strong{font-size:10px}
+  #power-field .segments button{font-size:10px}
+}

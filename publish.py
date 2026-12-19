@@ -22,6 +22,7 @@ from server import (BERLIN, FUELS, REGION_INTERVAL, REQUEST_SPACING, ROOT, STATI
 RADII = (2, 5, 10, 15, 25)
 REGISTER = "https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenkarte/start.html"
 REGISTER_HOST = "data.bundesnetzagentur.de"
+REGISTER_VERSION = 2
 RULE_DATE = datetime(2026, 4, 1, tzinfo=BERLIN).date()
 DAY = 86400
 
@@ -123,6 +124,7 @@ def parse_register(stream, regions):
             break
     else:
         raise ValueError("Kopfzeile im Ladesäulenregister fehlt.")
+    power_fields = [field for field in fields if re.fullmatch(r"Nennleistung Stecker\s*\d+", field)]
     for row in csv.DictReader(stream, fieldnames=fields, delimiter=";"):
         try:
             lat = float(row["Breitengrad"].replace(",", "."))
@@ -132,6 +134,11 @@ def parse_register(stream, regions):
             continue
         if not (47 <= lat <= 56 and 5 <= lon <= 16 and count > 0) or row.get("Status") != "In Betrieb":
             continue
+        powers = [positive_power(value) for field in power_fields for value in (row.get(field) or "").split(";")]
+        powers = sorted({power for power in powers if power is not None})
+        if not powers and count == 1:
+            unit_power = positive_power(row.get("Nennleistung Ladeeinrichtung [kW]"))
+            powers = [unit_power] if unit_power is not None else []
         for region in regions:
             # Skip distant rows before applying the spherical distance.
             span = region["maxRadius"] / 68
@@ -143,11 +150,21 @@ def parse_register(stream, regions):
             result[region["id"]].append(dict(
                 id=f"bnetza-{row['Ladeeinrichtungs-ID']}",
                 name=row.get("Anzeigename (Karte)") or row.get("Betreiber") or "Ladeeinrichtung",
+                provider=row.get("Betreiber") or "",
                 address=" ".join(filter(None, (row.get("Straße"), row.get("Hausnummer")))),
                 total=count, lat=lat, lon=lon, distance=round(km, 3),
+                powersKw=powers,
                 evseIds=[row[key] for key in fields if key.startswith("EVSE-ID") and row.get(key)],
             ))
     return result
+
+
+def positive_power(value):
+    try:
+        power = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        return None
+    return power if math.isfinite(power) and power > 0 else None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -202,15 +219,20 @@ def ocpi_location(location):
     for evse in location.get("evses", []):
         status = evse.get("status")
         if evse.get("uid") and status != "REMOVED":
-            evses[evse["uid"]] = (status, evse.get("evse_id"))
+            powers = [positive_power(connector.get("max_electric_power")) for connector in evse.get("connectors") or []]
+            maximum = max((value for value in powers if value is not None), default=0) / 1000
+            evses[evse["uid"]] = (status, evse.get("evse_id"), maximum)
     if not evses:
         return None
-    statuses = [status for status, _ in evses.values()]
-    return dict(id=ident, name=location.get("name") or (location.get("operator") or {}).get("name") or "Ladestation",
+    statuses = [status for status, _, _ in evses.values()]
+    provider = (location.get("operator") or {}).get("name") or ""
+    return dict(id=ident, name=location.get("name") or provider or "Ladestation", provider=provider,
                 address=location.get("address") or "", lat=lat, lon=lon, total=len(statuses),
                 occupied=sum(status == "CHARGING" for status in statuses),
                 free=statuses.count("AVAILABLE"),
-                evseIds=[code for _, code in evses.values() if code])
+                powersKw=sorted({power for _, _, power in evses.values() if power}),
+                freePowersKw=[power for status, _, power in evses.values() if status == "AVAILABLE" and power],
+                evseIds=[code for _, code, _ in evses.values() if code])
 
 
 def collect_fuel_due(root, regions, checkpoint=None):
@@ -279,9 +301,11 @@ def collect_ev(root, regions):
     ids = {region["id"] for region in regions}
     signature = {region["id"]: [region["lat"], region["lon"], region["maxRadius"]] for region in regions}
     if (time.time() - registered.get("observed", 0) >= 7 * DAY or
-        set(registered.get("regions", {})) != ids or registered.get("signature") != signature):
+        set(registered.get("regions", {})) != ids or registered.get("signature") != signature or
+        registered.get("version") != REGISTER_VERSION):
         try:
-            dump(register, dict(observed=int(time.time()), signature=signature, regions=collect_register(regions)))
+            dump(register, dict(observed=int(time.time()), signature=signature, version=REGISTER_VERSION,
+                                regions=collect_register(regions)))
         except (OSError, ValueError, csv.Error) as error:
             print(f"Ladesäulenregister konnte nicht aktualisiert werden ({type(error).__name__}).")
             errors += 1

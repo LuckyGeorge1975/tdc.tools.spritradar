@@ -13,34 +13,80 @@
 <body>
   <header class="topbar">
     <div class="top-inner">
-      <a class="brand" href="#uebersicht" aria-label="SpritRadar Übersicht">
+      <a class="brand" href="#tanken" aria-label="SpritRadar Startseite">
         <span class="brand-icon"><span class="icon" aria-hidden="true">local_gas_station</span></span>
         Sprit<span>Radar</span>
       </a>
-      <nav aria-label="Navigation">
-        <a href="#uebersicht" class="active">Übersicht</a>
-        <a href="#prognose">7-Tage-Prognose</a>
-        <a href="#laden" data-pages hidden>E-Laden</a>
+      <nav id="view-tabs" role="tablist" aria-label="Ansicht">
+        <button id="tab-tanken" type="button" role="tab" data-view="tanken" aria-controls="view-tanken" aria-selected="true">Tanken</button>
+        <button id="tab-laden" type="button" role="tab" data-view="laden" aria-controls="view-laden" aria-selected="false" tabindex="-1">Laden</button>
+        <button id="tab-uebersicht" type="button" role="tab" data-view="uebersicht" aria-controls="view-uebersicht" aria-selected="false" tabindex="-1">Übersicht</button>
       </nav>
-      <button type="button" class="mode" id="mode" aria-label="Datenquelle und Aktualisierung"><span class="status-dot"></span><span id="mode-text">Datenquelle …</span></button>
+      <div class="top-actions">
+        <button type="button" class="mode" id="mode" aria-label="Datenquelle und Aktualisierung"><span class="status-dot"></span><span id="mode-text">Datenquelle …</span></button>
+        <button type="button" class="settings-button" id="open-settings">Einstellungen</button>
+      </div>
     </div>
   </header>
 
-  <main class="wrap" id="uebersicht">
+  <main class="wrap" data-view="tanken">
+    <div id="message" class="message" role="status" hidden></div>
+    <section class="view-panel" id="view-tanken" role="tabpanel" aria-labelledby="tab-tanken">
+      <div class="view-intro">
+        <div><h1>Tanken</h1><p id="fuel-context" class="view-context"></p></div>
+        <div id="fuel-freshness"></div>
+      </div>
+      <div class="metric-grid">
+        <article class="panel metric-card fuel-current" aria-labelledby="current-price-title">
+          <h2 class="metric-label" id="current-price-title"><span class="icon" aria-hidden="true">local_gas_station</span> Günstigster gemessener Preis</h2>
+          <div id="current-price"></div>
+        </article>
+        <div id="fuel-best-slot" class="metric-slot"></div>
+      </div>
+      <div id="fuel-forecast-slot"></div>
+      <div id="fuel-controls"></div>
+    </section>
+
+    <section class="view-panel" id="view-laden" role="tabpanel" aria-labelledby="tab-laden" hidden>
+      <div class="view-intro">
+        <div><h1>Laden</h1><p id="ev-context" class="view-context"></p></div>
+        <button type="button" class="method" id="ev-overview">Alle Ladepunkte <span class="icon" aria-hidden="true">arrow_forward</span></button>
+      </div>
+      <div class="metric-grid">
+        <article class="panel metric-card" aria-labelledby="nearby-charge-title">
+          <h2 class="metric-label" id="nearby-charge-title"><span class="icon" aria-hidden="true">location_on</span> Nächste freie Ladestation</h2>
+          <div id="nearby-charge"></div>
+        </article>
+        <article class="panel metric-card" aria-labelledby="second-charge-title">
+          <h2 class="metric-label" id="second-charge-title"><span class="icon" aria-hidden="true">location_on</span> Zweite freie Ladestation</h2>
+          <div id="second-charge"></div>
+        </article>
+      </div>
+      <section class="panel charging-time" aria-labelledby="charging-time-title">
+        <h2 class="metric-label" id="charging-time-title"><span class="icon" aria-hidden="true">show_chart</span> Voraussichtlich beste Ladezeit</h2>
+        <div id="charging-time-result"></div>
+      </section>
+      <div id="ev-controls"></div>
+    </section>
+
+    <section class="view-panel" id="view-uebersicht" role="tabpanel" aria-labelledby="tab-uebersicht" hidden>
     <section class="intro" aria-labelledby="main-title">
       <div>
         <div class="eyebrow"><span class="icon" aria-hidden="true">location_on</span> <span id="area-label">München, Bayern</span></div>
         <h1 id="main-title">Tankpreise in deiner Nähe</h1>
         <p>Vergleiche gemessene Preise und finde den besten Zeitpunkt zum Tanken.</p>
       </div>
-      <a class="charging-jump" href="#laden" data-pages hidden>E-Ladestationen <span class="icon" aria-hidden="true">arrow_forward</span></a>
-      <div class="freshness">
+      <a class="charging-jump" href="#ladestationen-uebersicht" data-pages hidden>E-Ladestationen <span class="icon" aria-hidden="true">arrow_forward</span></a>
+      <div id="overview-freshness">
+      <div class="freshness" id="freshness">
         <div><small>Letzte Messung</small><strong id="updated">–</strong></div>
         <button id="refresh" class="icon-button" aria-label="Preise aktualisieren" title="Preise aktualisieren"><span class="icon" aria-hidden="true">refresh</span></button>
       </div>
+      </div>
     </section>
 
-    <section class="filters" aria-label="Gebiet und Kraftstoff">
+    <div id="overview-controls">
+    <section class="filters" id="filters" aria-label="Gebiet und Kraftstoff">
       <div class="field location-field">
         <label for="place-input">Ort oder Postleitzahl</label>
         <form id="place-form" role="search" autocomplete="off">
@@ -61,18 +107,26 @@
           </select>
         </div>
       </div>
-      <div class="field fuel-field">
+      <div class="field fuel-field" id="fuel-field">
         <span class="field-label" id="fuel-label">Kraftstoff</span>
         <div class="segments" role="group" aria-labelledby="fuel-label">
-          <button type="button" data-fuel="e10" aria-pressed="true">Super E10</button>
-          <button type="button" data-fuel="e5" aria-pressed="false">Super E5</button>
           <button type="button" data-fuel="diesel" aria-pressed="false">Diesel</button>
+          <button type="button" data-fuel="e5" aria-pressed="false">Super E5</button>
+          <button type="button" data-fuel="e10" aria-pressed="true">Super E10</button>
+        </div>
+      </div>
+      <div class="field fuel-field" id="power-field" hidden>
+        <span class="field-label" id="power-label">Ladeleistung</span>
+        <div class="segments" role="group" aria-labelledby="power-label">
+          <button type="button" data-power="all" aria-pressed="true">Alle</button>
+          <button type="button" data-power="50" aria-pressed="false">≤ 50 kW</button>
+          <button type="button" data-power="150" aria-pressed="false">≤ 150 kW</button>
+          <button type="button" data-power="fast" aria-pressed="false">&gt; 150 kW</button>
         </div>
       </div>
       <p class="gps-status" id="gps-status" role="status" hidden></p>
     </section>
-
-    <div id="message" class="message" role="status" hidden></div>
+    </div>
 
     <div class="dashboard">
       <section class="panel map-panel" aria-labelledby="map-title">
@@ -116,6 +170,7 @@
       </section>
     </div>
 
+    <div id="overview-forecast-slot">
     <section class="forecast" id="prognose" aria-labelledby="forecast-title">
       <div class="forecast-heading">
         <div class="heading-group">
@@ -124,7 +179,7 @@
         </div>
         <button class="method" id="method" type="button"><span class="icon" aria-hidden="true">info</span> Zur Prognose</button>
       </div>
-      <div class="forecast-grid">
+      <div class="forecast-grid" id="forecast-grid">
         <div class="best-day" id="best-day"></div>
         <div class="panel chart-panel">
           <div class="chart-head">
@@ -140,8 +195,9 @@
         </div>
       </div>
     </section>
+    </div>
 
-    <section class="forecast" id="laden" data-pages hidden aria-labelledby="charging-title">
+    <section class="forecast" id="ladestationen-uebersicht" data-pages hidden aria-labelledby="charging-title">
       <div class="forecast-heading">
         <div class="heading-group">
           <span class="section-icon icon" aria-hidden="true">location_on</span>
@@ -155,6 +211,7 @@
         <button id="ev-more" type="button" class="all-stations" hidden>Weitere Ladestationen</button>
       </div>
     </section>
+    </section>
 
     <footer><span id="source-note">Beispieldaten · Tankerkönig im Livebetrieb</span><span>Ortssuche: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> und <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></span></footer>
   </main>
@@ -165,6 +222,30 @@
       <form method="dialog"><button class="icon-button" aria-label="Schließen"><span class="icon" aria-hidden="true">close</span></button></form>
     </div>
     <div id="dialog-body"></div>
+  </dialog>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <div class="dialog-header">
+        <h2 id="settings-title">Einstellungen</h2>
+        <button type="button" class="icon-button" id="close-settings" aria-label="Schließen"><span class="icon" aria-hidden="true">close</span></button>
+      </div>
+      <div class="settings-fields">
+        <label for="setting-provider">Bevorzugter Ladeanbieter</label>
+        <input id="setting-provider" list="charging-providers" placeholder="Alle Anbieter" maxlength="120">
+        <datalist id="charging-providers"></datalist>
+        <label for="setting-fuel">Bevorzugte Spritart</label>
+        <select id="setting-fuel"><option value="diesel">Diesel</option><option value="e5">Super E5</option><option value="e10">Super E10</option></select>
+        <label for="setting-minimum">Bevorzugte Mindestladeleistung (kW)</label>
+        <input id="setting-minimum" type="number" min="0" step="any" value="0" required>
+        <label for="setting-occupancy">Bevorzugte maximale Belegung (%)</label>
+        <input id="setting-occupancy" type="number" min="0" max="100" step="any" value="100" required>
+      </div>
+      <div class="settings-actions">
+        <button type="button" id="reset-settings">Zurücksetzen</button>
+        <button type="submit" value="save">Speichern</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>
