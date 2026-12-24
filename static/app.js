@@ -24,7 +24,7 @@ const state = {
   mode: null, selectedDay: null, loading: false,
   ev: null, evLimit: 6, evError: false, gps: null, gpsRestored: false,
   view: "tanken", power: "all", preferences: loadPreferences(),
-  placeIndex: new Set(), chargingTiles: null, registerUpdated: null,
+  placeIndex: new Set(), chargingTiles: null, registerUpdated: null, publishedAt: null,
   fuelApiUrl: null, requestedPostal: null,
 };
 const viewport = $("map-viewport");
@@ -75,7 +75,11 @@ function icon(name, classes = "") {
   return `<span class="icon ${classes}" aria-hidden="true">${name}</span>`;
 }
 
-async function getJSON(path, params, signal) {
+async function getJSON(path, params, signal, refresh) {
+  if (refresh) {
+    const timeout = AbortSignal.timeout(15000);
+    signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
   let url;
   const remoteFuel = pages && path === "/api/area" && params.postal;
   if (remoteFuel) {
@@ -85,15 +89,17 @@ async function getJSON(path, params, signal) {
     if (path === "/api/places") {
       return {places: await searchPublishedPlaces(params.q, signal)};
     }
-    if (path === "/api/ev" && state.chargingTiles) return loadChargingTiles(signal);
+    if (path === "/api/ev" && state.chargingTiles) return loadChargingTiles(signal, refresh);
     const file = path === "/api/config" ? "config.json" : path === "/api/ev"
       ? `ev/${state.place.id}.json` : `${state.place.id}/${params.radius}.json`;
     url = new URL(`data/${file}`, document.baseURI);
+    if (path !== "/api/config" && state.publishedAt) url.searchParams.set("v", state.publishedAt);
+    if (refresh) url.searchParams.set("refresh", refresh);
   } else {
     url = new URL(path, location.origin);
     url.search = new URLSearchParams(params || {});
   }
-  const response = await fetch(url, {signal, cache: "no-cache"});
+  const response = await fetch(url, {signal, cache: refresh ? "no-store" : "no-cache"});
   if (!response.ok && pages && !remoteFuel) {
     throw new Error("Die zuletzt veröffentlichten Messwerte konnten nicht geladen werden.");
   }
@@ -106,8 +112,11 @@ async function getJSON(path, params, signal) {
   return pages && path === "/api/area" && !remoteFuel ? data[params.fuel] : data;
 }
 
-async function publishedData(path, signal) {
-  const response = await fetch(new URL(`data/${path}`, document.baseURI), {signal});
+async function publishedData(path, signal, refresh) {
+  const url = new URL(`data/${path}`, document.baseURI);
+  if (state.publishedAt) url.searchParams.set("v", state.publishedAt);
+  if (refresh) url.searchParams.set("refresh", refresh);
+  const response = await fetch(url, {signal, cache: refresh ? "no-store" : "default"});
   if (!response.ok) throw new Error("Die veröffentlichten Daten konnten nicht geladen werden.");
   return response.json();
 }
@@ -141,7 +150,7 @@ async function searchPublishedPlaces(query, signal) {
   return [...choices.values()];
 }
 
-async function loadChargingTiles(signal) {
+async function loadChargingTiles(signal, refresh) {
   const center = state.gps || state.place;
   const radius = state.place.maxRadius;
   const latMargin = radius / 110;
@@ -150,7 +159,7 @@ async function loadChargingTiles(signal) {
   for (let lat = Math.floor((center.lat - latMargin) * 2); lat <= Math.floor((center.lat + latMargin) * 2); lat++) {
     for (let lon = Math.floor((center.lon - lonMargin) * 2); lon <= Math.floor((center.lon + lonMargin) * 2); lon++) {
       const tile = `${lat}-${lon}`;
-      if (state.chargingTiles.has(tile)) tiles.push(publishedData(`laden-de/${tile}.json`, signal));
+      if (state.chargingTiles.has(tile)) tiles.push(publishedData(`laden-de/${tile}.json`, signal, refresh));
     }
   }
   const stations = (await Promise.all(tiles)).flat().map((station) => ({
@@ -174,11 +183,6 @@ function renderAreaLabels() {
   $("station-subtitle").textContent = `${fuelNames[state.fuel]} · Preis pro Liter`;
   $("chart-title").textContent = `${fuelNames[state.fuel]} · € / l`;
   $("fuel-context").textContent = `${display} · ${state.radius} km · ${fuelNames[state.fuel]}`;
-  if (pages) {
-    const label = remotePostcode() ? "Tankstellenpreise für diese PLZ abrufen" : "Letzte Veröffentlichung neu laden";
-    $("refresh").title = label;
-    $("refresh").setAttribute("aria-label", label);
-  }
 }
 
 function publishedPriceArea() {
@@ -204,7 +208,7 @@ function renderMode() {
   $("mode").setAttribute("aria-label", `${label} – Quellen und Aktualisierung`);
 }
 
-async function loadArea({reset = false, requestPrices = false} = {}) {
+async function loadArea({reset = false, requestPrices = false, refresh} = {}) {
   areaRequest?.abort();
   const postal = remotePostcode();
   if (requestPrices && postal) state.requestedPostal = postal;
@@ -231,13 +235,21 @@ async function loadArea({reset = false, requestPrices = false} = {}) {
   $("refresh").setAttribute("aria-busy", "true");
   $("station-list").setAttribute("aria-busy", "true");
   status();
+  const previous = state.data;
   try {
     const {lat, lon} = state.gps || state.place;
     const radius = pages && state.gps ? state.place.maxRadius : state.radius;
-    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel, postal}, controller.signal);
+    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel, postal}, controller.signal, refresh);
     if (controller.signal.aborted) return;
     state.data = pages && state.gps ? {...data, stations: stationsInRadius(data.stations)} : data;
     setMode(data.mode);
+    if (refresh) {
+      if (data.mode === "demo") status("Geprüft. Für dieses Gebiet sind nur Beispieldaten verfügbar.");
+      else if (!previous || previous.mode === "demo" || data.updated > previous.updated) status("Neuere Preismessung geladen.");
+      else if (data.forecast.generatedAt > previous.forecast.generatedAt) {
+        status("Prognose aktualisiert. Der Preisstand ist unverändert.");
+      } else status("Geprüft. Keine neuere Preismessung verfügbar.");
+    }
   } catch (error) {
     if (controller.signal.aborted) return;
     if (error.retryAfter) {
@@ -764,11 +776,11 @@ function showMethod() {
     <p class="dialog-note">Preisänderungen tragen den Zeitpunkt der ersten Messung mit dem neuen Preis.</p></div>`);
 }
 
-async function loadEv() {
+async function loadEv(refresh) {
   evRequest?.abort();
   const controller = new AbortController();
   evRequest = controller;
-  state.ev = null;
+  if (!refresh) state.ev = null;
   state.evError = false;
   state.evLimit = 6;
   if (!state.chargingTiles && !state.places.some((place) => place.id === state.place.id)) {
@@ -778,7 +790,7 @@ async function loadEv() {
   }
   renderEv();
   try {
-    const data = await getJSON("/api/ev", {}, controller.signal);
+    const data = await getJSON("/api/ev", {}, controller.signal, refresh);
     if (controller.signal.aborted) return;
     state.ev = data;
     renderEv();
@@ -938,7 +950,7 @@ function showSource() {
       <li>Karte: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende · ODbL</a></li>
     </ul>
     <p class="dialog-source-note">${note}</p>
-    ${pages && state.view !== "laden" && state.mode === "unavailable"
+    ${pages && state.view !== "laden"
       ? `<a class="directions" href="https://github.com/LuckyGeorge1975/tdc.tools.spritradar/actions/workflows/pages.yml" target="_blank" rel="noopener">Preisabruf auf GitHub ${icon("arrow_forward")}</a>` : ""}
     </div>`);
 }
@@ -1131,14 +1143,7 @@ for (const button of document.querySelectorAll("[data-power]")) {
     renderEv();
   });
 }
-$("refresh").addEventListener("click", () => {
-  if (pages && !publishedPriceArea() && !remotePostcode()) {
-    location.reload();
-    return;
-  }
-  loadArea({requestPrices: true});
-  if (pages) loadEv();
-});
+$("refresh").addEventListener("click", refreshData);
 $("all-stations").addEventListener("click", () => {
   const stations = sortedStations();
   const best = lowestPrice(stations);
@@ -1199,19 +1204,49 @@ new ResizeObserver(drawChart).observe($("chart-wrap"));
 syncFuel(state.preferences.fuel);
 showView(viewFromHash());
 
+function applyPublishedConfig(config) {
+  state.places = config.places;
+  state.placeIndex = new Set(config.placeIndex || []);
+  state.chargingTiles = config.chargingTiles ? new Set(config.chargingTiles) : null;
+  state.registerUpdated = config.registerUpdated;
+  state.publishedAt = config.publishedAt;
+  state.fuelApiUrl = config.fuelApiUrl || null;
+}
+
+async function refreshData() {
+  if (!pages) return loadArea({requestPrices: true, refresh: Date.now()});
+  const button = $("refresh");
+  const refresh = Date.now();
+  const selection = state.place;
+  button.disabled = true;
+  status("Prüfe auf neue Daten …");
+  try {
+    const config = await getJSON("/api/config", undefined, undefined, refresh);
+    if (state.place !== selection) return;
+    applyPublishedConfig(config);
+    const published = config.places.find((place) => place.id === selection.id ||
+      (selection.postal && place.postal === selection.postal));
+    if (published) {
+      state.place = published;
+      updateRadii();
+      renderGpsStatus();
+    }
+    await Promise.all([loadArea({requestPrices: true, refresh}), loadEv(refresh)]);
+  } catch {
+    if (state.place === selection) status("Aktualisierung fehlgeschlagen. Bitte erneut versuchen.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function start() {
   try {
     const config = await getJSON("/api/config");
     state.places = config.places;
     if (pages) {
-      state.placeIndex = new Set(config.placeIndex || []);
-      state.chargingTiles = config.chargingTiles ? new Set(config.chargingTiles) : null;
-      state.registerUpdated = config.registerUpdated;
-      state.fuelApiUrl = config.fuelApiUrl || null;
+      applyPublishedConfig(config);
       $("place-input").title = "Ort oder Postleitzahl in Deutschland suchen";
       document.querySelectorAll("[data-pages]").forEach((item) => { item.hidden = false; });
-      $("refresh").title = "Letzte Veröffentlichung neu laden";
-      $("refresh").setAttribute("aria-label", "Letzte Veröffentlichung neu laden");
     } else {
       setMode(config.mode);
     }

@@ -547,7 +547,7 @@ def build(root, destination, regions, csv_directory=None):
                      or endpoint.query or endpoint.fragment):
         raise ValueError("SPRITRADAR_FUEL_API_URL benötigt eine HTTPS-URL ohne Zugangsdaten oder Parameter.")
     dump(destination / "data" / "config.json", dict(
-        mode="pages", places=regions, placeIndex=publish_places(destination),
+        mode="pages", publishedAt=now, places=regions, placeIndex=publish_places(destination),
         chargingTiles=publish_charging_tiles(destination, nationwide) if nationwide is not None else None,
         registerUpdated=register.get("observed"), fuelApiUrl=fuel_api or None,
     ))
