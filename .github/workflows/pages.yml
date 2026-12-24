@@ -46,7 +46,7 @@ jobs:
             git rev-parse FETCH_HEAD > "$RUNNER_TEMP/spritradar-history-parent"
           fi
       - name: Collect eligible fuel measurements
-        if: github.event_name == 'workflow_dispatch' && (inputs.collect_fuel || inputs.postcode != '')
+        if: github.event_name == 'workflow_dispatch' && (inputs.collect_fuel || inputs.postcode != '') && vars.SPRITRADAR_FUEL_API_URL == ''
         env:
           TANKERKOENIG_API_KEY: ${{ secrets.TANKERKOENIG_API_KEY }}
           REQUEST_POSTCODE: ${{ inputs.postcode }}

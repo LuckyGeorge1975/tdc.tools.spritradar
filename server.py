@@ -34,6 +34,10 @@ class PriceRequestThrottled(Exception):
         self.retry_after = retry_after
 
 
+class NoCachedPrices(Exception):
+    pass
+
+
 class TankerkoenigPaused(Exception):
     """The provider rejected the key or is restricting request frequency."""
 
@@ -203,17 +207,22 @@ def connect():
         conn.close()
 
 
-def current_stations(lat, lon, radius):
-    observed, stations = fetch_area_stations(lat, lon)
+def current_stations(lat, lon, radius, *, allow_fetch=True):
+    observed, stations = fetch_area_stations(lat, lon, allow_fetch=allow_fetch)
     return observed, [station for station in stations if station["dist"] <= radius]
 
 
-def fetch_area_stations(lat, lon):
+def fetch_area_stations(lat, lon, *, allow_fetch=True):
     with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
+        if allow_fetch:
+            db.execute("BEGIN IMMEDIATE")
         started = time.time()
         cached = db.execute("SELECT attempted, observed, stations FROM fuel_areas WHERE lat=? AND lon=?",
                             (lat, lon)).fetchone()
+        if not allow_fetch:
+            if cached and cached[1] is not None:
+                return cached[1], json.loads(cached[2])
+            raise NoCachedPrices
         limit = db.execute("SELECT next_allowed FROM fuel_request_limit WHERE id=1").fetchone()
         next_allowed = max(cached[0] + REGION_INTERVAL if cached else 0, limit[0] if limit else 0)
         if started < next_allowed:
@@ -328,7 +337,7 @@ def forecast(stations, fuel, now, demo):
     return dict(mode=mode, historyDays=len(variations), points=points)
 
 
-def area(params, demo):
+def area(params, demo, *, allow_fetch=True):
     lat, lon, radius = (float(params[key][0]) for key in ("lat", "lon", "radius"))
     fuel = params["fuel"][0]
     if not (47 <= lat <= 56 and 5 <= lon <= 16 and 1 <= radius <= 25 and fuel in FUELS):
@@ -339,7 +348,7 @@ def area(params, demo):
         updated = now
         stations = demo_stations(lat, lon, radius, fuel, now)
     else:
-        updated, rows = current_stations(lat, lon, radius)
+        updated, rows = current_stations(lat, lon, radius, allow_fetch=allow_fetch)
         stations = live_stations(rows, fuel, updated)
     return dict(mode="demo" if demo else "live", stations=stations, updated=updated,
                 forecast=forecast(stations, fuel, now, demo))
@@ -389,7 +398,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 params.update(lat=[places[0]["lat"]], lon=[places[0]["lon"]])
             try:
-                self.send_json(area(params, not API_KEY))
+                allow_fetch = request.path == "/api/area" or params.get("collect") == ["1"]
+                self.send_json(area(params, not API_KEY, allow_fetch=allow_fetch and self.command == "GET"))
+            except NoCachedPrices:
+                self.send_json(dict(error="Für diese PLZ liegt noch keine Preismessung vor."), 404)
             except PriceRequestThrottled as error:
                 self.send_json(dict(error="Ein neuer Preisabruf ist aufgrund des Abruflimits noch nicht möglich.",
                                     retryAfter=error.retry_after), 429)

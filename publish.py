@@ -68,6 +68,9 @@ def publish_places(destination):
     by_prefix = defaultdict(list)
     published = set()
     for matches in postcodes().values():
+        center = matches[0]
+        tile = f'geo-{math.floor(center["lat"] * 2)}-{math.floor(center["lon"] * 2)}'
+        by_prefix[tile].append([center[key] for key in ("postal", "name", "region", "lat", "lon")])
         for place in matches:
             row = [place[key] for key in ("postal", "name", "region", "lat", "lon")]
             by_prefix["plz-" + place["postal"][:2]].append(row)

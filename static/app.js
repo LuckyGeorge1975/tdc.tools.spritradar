@@ -25,7 +25,7 @@ const state = {
   ev: null, evLimit: 6, evError: false, gps: null, gpsRestored: false,
   view: "tanken", power: "all", preferences: loadPreferences(),
   placeIndex: new Set(), chargingTiles: null, registerUpdated: null, publishedAt: null,
-  fuelApiUrl: null, requestedPostal: null,
+  fuelApiUrl: null,
 };
 const viewport = $("map-viewport");
 const map = {lat: state.place.lat, lon: state.place.lon, zoom: 12, tiles: new Map()};
@@ -84,7 +84,8 @@ async function getJSON(path, params, signal, refresh) {
   const remoteFuel = pages && path === "/api/area" && params.postal;
   if (remoteFuel) {
     url = new URL(state.fuelApiUrl);
-    url.search = new URLSearchParams({postal: params.postal, radius: params.radius, fuel: params.fuel});
+    url.search = new URLSearchParams({postal: params.postal, radius: params.radius, fuel: params.fuel,
+      collect: params.requestPrices ? "1" : "0"});
   } else if (pages) {
     if (path === "/api/places") {
       return {places: await searchPublishedPlaces(params.q, signal)};
@@ -107,6 +108,7 @@ async function getJSON(path, params, signal, refresh) {
   if (!response.ok) {
     const error = new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
     error.retryAfter = data.retryAfter;
+    error.status = response.status;
     throw error;
   }
   return pages && path === "/api/area" && !remoteFuel ? data[params.fuel] : data;
@@ -190,7 +192,7 @@ function publishedPriceArea() {
 }
 
 function remotePostcode() {
-  return pages && state.fuelApiUrl && !publishedPriceArea() && state.place.postal;
+  return pages && state.fuelApiUrl && state.place.postal;
 }
 
 function setMode(mode) {
@@ -208,19 +210,18 @@ function renderMode() {
   $("mode").setAttribute("aria-label", `${label} – Quellen und Aktualisierung`);
 }
 
-async function loadArea({reset = false, requestPrices = false, refresh} = {}) {
+async function loadArea({reset = false, requestPrices = false, refresh, widen = false} = {}) {
   areaRequest?.abort();
   const postal = remotePostcode();
-  if (requestPrices && postal) state.requestedPostal = postal;
-  if (pages && state.places.length && !publishedPriceArea() && !(postal && postal === state.requestedPostal)) {
+  const published = publishedPriceArea();
+  if (pages && state.places.length && !published && !postal) {
     state.loading = false;
     state.data = null;
     state.selectedDay = null;
     $("refresh").setAttribute("aria-busy", "false");
     $("station-list").setAttribute("aria-busy", "false");
     setMode("unavailable");
-    status(postal ? "Über die Schaltfläche neben „Letzte Messung“ kannst du die Preise für diese PLZ abrufen."
-      : "Für dieses Gebiet sind noch keine Tankstellenpreise veröffentlicht.");
+    status("Für dieses Gebiet sind noch keine Tankstellenpreise veröffentlicht.");
     renderData();
     return;
   }
@@ -238,12 +239,37 @@ async function loadArea({reset = false, requestPrices = false, refresh} = {}) {
   const previous = state.data;
   try {
     const {lat, lon} = state.gps || state.place;
-    const radius = pages && state.gps ? state.place.maxRadius : state.radius;
-    const data = await getJSON("/api/area", {lat, lon, radius, fuel: state.fuel, postal}, controller.signal, refresh);
+    const params = {lat, lon, radius: pages && state.gps ? state.place.maxRadius : state.radius, fuel: state.fuel};
+    let data;
+    let archiveFallback = false;
+    if (postal) {
+      try {
+        const remote = {...params, postal, requestPrices};
+        data = await getJSON("/api/area", remote, controller.signal, refresh || Date.now());
+      } catch (error) {
+        if (controller.signal.aborted || !published) throw error;
+        archiveFallback = requestPrices || error.status !== 404;
+      }
+    }
+    data ??= await getJSON("/api/area", params, controller.signal, refresh);
     if (controller.signal.aborted) return;
-    state.data = pages && state.gps ? {...data, stations: stationsInRadius(data.stations)} : data;
+    const wider = pages ? Math.min(10, state.place.maxRadius) : state.radius;
+    if (widen && state.radius < wider && !stationsInRadius(data.stations).length) {
+      const expanded = state.gps ? data : await getJSON("/api/area", {
+        ...params, radius: wider, postal: data.mode === "live" ? postal : null,
+      }, controller.signal, refresh);
+      if (controller.signal.aborted) return;
+      if (expanded.stations.some((station) => (state.gps ? distanceKm(state.gps, station) : station.distance) <= wider)) {
+        data = expanded;
+        state.radius = wider;
+        updateRadii();
+        renderGpsStatus();
+      }
+    }
+    state.data = pages && (state.gps || data.mode === "live") ? {...data, stations: stationsInRadius(data.stations)} : data;
     setMode(data.mode);
-    if (refresh) {
+    if (archiveFallback) status("Live-Abruf momentan nicht verfügbar. Letzte veröffentlichte Preise geladen.");
+    else if (refresh) {
       if (data.mode === "demo") status("Geprüft. Für dieses Gebiet sind nur Beispieldaten verfügbar.");
       else if (!previous || previous.mode === "demo" || data.updated > previous.updated) status("Neuere Preismessung geladen.");
       else if (data.forecast.generatedAt > previous.forecast.generatedAt) {
@@ -252,6 +278,7 @@ async function loadArea({reset = false, requestPrices = false, refresh} = {}) {
     }
   } catch (error) {
     if (controller.signal.aborted) return;
+    if (!state.data) setMode("unavailable");
     if (error.retryAfter) {
       const next = measurementDate.format(Date.now() + error.retryAfter * 1000);
       status(`${error.message} Erneut abrufbar ab ${next} Uhr.`);
@@ -423,7 +450,6 @@ function setPlace(place, gps = null, gpsRestored = false) {
 function selectPlace(place, gps = null) {
   cancelGpsRequest();
   closePlaces();
-  state.requestedPostal = null;
   setPlace(place, gps);
   try {
     const saved = pages ? {placeId: place.id, place, gps} : {place, gps};
@@ -431,7 +457,7 @@ function selectPlace(place, gps = null) {
   } catch {
     // The selection still works when browser storage is disabled.
   }
-  loadArea({reset: true});
+  loadArea({reset: true, requestPrices: true, widen: true});
   if (pages) loadEv();
 }
 
@@ -490,6 +516,24 @@ function cancelGpsRequest() {
   renderGpsStatus();
 }
 
+async function nearestPostcode(gps) {
+  const tiles = [];
+  const lat = Math.floor(gps.lat * 2);
+  const lon = Math.floor(gps.lon * 2);
+  for (let y = lat - 1; y <= lat + 1; y++) {
+    for (let x = lon - 1; x <= lon + 1; x++) {
+      const key = `geo-${y}-${x}`;
+      if (state.placeIndex.has(key)) tiles.push(publishedData(`orte/${key}.json`));
+    }
+  }
+  const centers = (await Promise.all(tiles)).flat().map(([postal, name, region, lat, lon]) => {
+    const published = state.places.find((place) => place.postal === postal);
+    const place = published || {id: `plz-${postal}`, postal, name, region, lat, lon, maxRadius: 25};
+    return {place, km: distanceKm(gps, place)};
+  });
+  return centers.filter(({km}) => km <= 10).sort((a, b) => a.km - b.km)[0]?.place;
+}
+
 function locate() {
   closePlaces();
   if (!window.isSecureContext || !navigator.geolocation) {
@@ -504,18 +548,21 @@ function locate() {
     $("gps").disabled = false;
     $("gps").removeAttribute("aria-busy");
   };
-  navigator.geolocation.getCurrentPosition(({coords}) => {
+  navigator.geolocation.getCurrentPosition(async ({coords}) => {
     if (request !== gpsRequest) return;
-    finish();
     const gps = {lat: coords.latitude, lon: coords.longitude};
     if (pages && validPosition(gps)) {
-      const nearest = state.places.map((place) => ({place, km: distanceKm(gps, place)}))
+      const nearbyPublished = state.places.map((place) => ({place, km: distanceKm(gps, place)}))
         .filter(({place, km}) => km <= place.maxRadius).sort((a, b) => a.km - b.km)[0];
-      if (nearest) selectPlace(nearest.place, gps);
-      else selectPlace({name: "Mein Standort", id: null, maxRadius: 25, ...gps}, gps);
+      const nearby = state.fuelApiUrl ? await nearestPostcode(gps).catch(() => undefined) : null;
+      if (request !== gpsRequest) return;
+      finish();
+      selectPlace(nearby || nearbyPublished?.place || {name: "Mein Standort", id: null, maxRadius: 25, ...gps}, gps);
     } else if (validPosition(gps)) {
+      finish();
       selectPlace({name: "Mein Standort", ...gps}, gps);
     } else {
+      finish();
       renderGpsStatus("Dein Standort liegt außerhalb des unterstützten Suchgebiets in Deutschland.");
     }
   }, (error) => {
@@ -950,7 +997,7 @@ function showSource() {
       <li>Karte: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende · ODbL</a></li>
     </ul>
     <p class="dialog-source-note">${note}</p>
-    ${pages && state.view !== "laden"
+    ${pages && state.view !== "laden" && !state.fuelApiUrl
       ? `<a class="directions" href="https://github.com/LuckyGeorge1975/tdc.tools.spritradar/actions/workflows/pages.yml" target="_blank" rel="noopener">Preisabruf auf GitHub ${icon("arrow_forward")}</a>` : ""}
     </div>`);
 }
@@ -1257,6 +1304,6 @@ async function start() {
   } catch {
     status("Verbindung zum Preisserver fehlgeschlagen.");
   }
-  loadArea({reset: true});
+  loadArea({reset: true, requestPrices: true, widen: true});
 }
 start();
